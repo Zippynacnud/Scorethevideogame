@@ -1,0 +1,280 @@
+import React, { useState } from 'react';
+import { Moon, Sun, Users, Volume2, VolumeX } from 'lucide-react';
+import { LOGO_SRC } from '../game/assets';
+import type { Difficulty, GameFormat, Pace, ThemeMode } from '../game/types';
+
+interface StartMenuProps {
+  fmt: GameFormat;
+  pace: Pace;
+  dif: Difficulty;
+  theme: ThemeMode;
+  soundOn: boolean;
+  initialRoomCode?: string;
+  mpConnecting?: boolean;
+  mpError?: string | null;
+  onChangeFmt: (f: GameFormat) => void;
+  onChangePace: (p: Pace) => void;
+  onChangeDif: (d: Difficulty) => void;
+  onToggleTheme: () => void;
+  onToggleSound: () => void;
+  onPlay: () => void;
+  onHowToPlay: () => void;
+  onCreateRoom: (name: string) => void;
+  onJoinRoom: (code: string, name: string) => void;
+}
+
+const FMT_DESC: Record<GameFormat, string> = {
+  '1v1': 'Classic duel: you vs one CPU opponent',
+  '1v2': 'You solo vs two CPU opponents',
+  '2v1': 'You and a CPU teammate vs one opponent',
+  '2v2': 'Two teams of two · swap cards with your teammate',
+};
+
+export const StartMenu: React.FC<StartMenuProps> = ({
+  fmt,
+  pace,
+  dif,
+  theme,
+  soundOn,
+  initialRoomCode = '',
+  mpConnecting = false,
+  mpError = null,
+  onChangeFmt,
+  onChangePace,
+  onChangeDif,
+  onToggleTheme,
+  onToggleSound,
+  onPlay,
+  onHowToPlay,
+  onCreateRoom,
+  onJoinRoom,
+}) => {
+  const [tab, setTab] = useState<'solo' | 'mp'>(initialRoomCode ? 'mp' : 'solo');
+  const [playerName, setPlayerName] = useState('');
+  const [roomCode, setRoomCode] = useState(initialRoomCode);
+
+  const effectiveName = playerName.trim() || 'Player';
+
+  return (
+    <div className="app-shell justify-between py-4">
+      <header className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <img src={LOGO_SRC} alt="Score" style={{ height: 32, width: 32 }} referrerPolicy="no-referrer" />
+          <span className="font-extrabold text-2xl tracking-tight" style={{ color: 'var(--ink)' }}>
+            Score
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="pill gap-1.5"
+            onClick={onToggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          >
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+          </button>
+          <button
+            type="button"
+            className="pill"
+            onClick={onToggleSound}
+            aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+          >
+            {soundOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 flex flex-col justify-center gap-3 min-h-0 overflow-auto py-2">
+        <div
+          className="rounded-2xl p-4 flex flex-col gap-3"
+          style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h1
+                className="m-0 font-extrabold uppercase tracking-wider"
+                style={{ fontSize: 'clamp(28px, 8vw, 36px)', lineHeight: 1.05, color: 'var(--ink)' }}
+              >
+                Score
+              </h1>
+              <p className="m-0 mt-1 text-sm font-bold" style={{ color: 'var(--ink2)' }}>
+                Win 3 Challenges for trophies, then reach the yellow goal.
+              </p>
+            </div>
+          </div>
+
+          <div className="seg">
+            <button type="button" className={tab === 'solo' ? 'on' : ''} onClick={() => setTab('solo')}>
+              Solo / CPU
+            </button>
+            <button
+              type="button"
+              className={`${tab === 'mp' ? 'on' : ''} flex items-center justify-center gap-1.5`}
+              onClick={() => setTab('mp')}
+            >
+              <Users size={15} />
+              <span>Room (2–4)</span>
+            </button>
+          </div>
+
+          {tab === 'solo' ? (
+            <>
+              <div>
+                <span className="sheet-label" style={{ marginTop: 2 }}>
+                  Game format
+                </span>
+                <div className="seg">
+                  {(['1v1', '1v2', '2v1', '2v2'] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={fmt === v ? 'on' : ''}
+                      onClick={() => onChangeFmt(v)}
+                    >
+                      {v}
+                    </button>
+                  ))}
+                </div>
+                <p className="m-0 mt-1.5 text-xs font-bold" style={{ color: 'var(--ink2)' }}>
+                  {FMT_DESC[fmt]}
+                </p>
+              </div>
+
+              <div>
+                <span className="sheet-label" style={{ marginTop: 2 }}>
+                  Pace
+                </span>
+                <div className="seg">
+                  {(['Live', 'Turns'] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={pace === v ? 'on' : ''}
+                      onClick={() => onChangePace(v)}
+                    >
+                      {v}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="sheet-label" style={{ marginTop: 2 }}>
+                  CPU level
+                </span>
+                <div className="seg">
+                  {(['easy', 'med', 'hard'] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={dif === v ? 'on' : ''}
+                      onClick={() => onChangeDif(v)}
+                    >
+                      {v === 'easy' ? 'Easy' : v === 'med' ? 'Med' : 'Hard'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div>
+                <span className="sheet-label" style={{ marginTop: 2 }}>
+                  Your name
+                </span>
+                <input
+                  type="text"
+                  maxLength={14}
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="Player"
+                  className="w-full rounded-xl px-3 py-2.5 text-base font-extrabold outline-none"
+                  style={{
+                    background: 'var(--bg)',
+                    border: '2px solid var(--line)',
+                    color: 'var(--ink)',
+                  }}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="flip w-full"
+                style={{ minHeight: 52, fontSize: 18 }}
+                disabled={mpConnecting}
+                onClick={() => onCreateRoom(effectiveName)}
+              >
+                {mpConnecting ? 'Connecting…' : 'Create Room'}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
+                <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink2)' }}>
+                  or join with code
+                </span>
+                <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                  placeholder="CODE"
+                  className="w-28 rounded-xl px-3 py-2.5 text-center text-lg font-extrabold tracking-widest uppercase outline-none"
+                  style={{
+                    background: 'var(--bg)',
+                    border: '2px solid var(--line)',
+                    color: 'var(--ink)',
+                  }}
+                />
+                <button
+                  type="button"
+                  className="flip alt flex-1"
+                  style={{ minHeight: 48, fontSize: 17, border: '2px solid var(--line)' }}
+                  disabled={mpConnecting || roomCode.trim().length < 4}
+                  onClick={() => onJoinRoom(roomCode.trim(), effectiveName)}
+                >
+                  Join Room
+                </button>
+              </div>
+
+              {mpError && (
+                <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
+                  {mpError}
+                </p>
+              )}
+
+              <p className="m-0 text-xs font-bold" style={{ color: 'var(--ink2)' }}>
+                Up to 4 players · pick your team &amp; add CPUs inside the room.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          {tab === 'solo' && (
+            <button
+              type="button"
+              className="flip w-full"
+              style={{ minHeight: 58, fontSize: 22 }}
+              onClick={onPlay}
+            >
+              Play Match
+            </button>
+          )}
+          <button
+            type="button"
+            className="flip alt w-full"
+            style={{ minHeight: 48, fontSize: 17 }}
+            onClick={onHowToPlay}
+          >
+            How to Play
+          </button>
+        </div>
+      </main>
+    </div>
+  );
+};

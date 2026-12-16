@@ -1,0 +1,59 @@
+import type { ClientMessage } from '../src/game/mpTypes.ts';
+
+const MAX_STR = 64;
+const MAX_CARD_IDS = 5;
+
+const isStr = (v: unknown, max = MAX_STR): v is string => typeof v === 'string' && v.length <= max;
+const isTeam = (v: unknown): v is 'B' | 'T' => v === 'B' || v === 'T';
+const isCardIds = (v: unknown): v is number[] =>
+  Array.isArray(v) && v.length <= MAX_CARD_IDS && v.every((n) => Number.isInteger(n));
+
+/**
+ * Runtime validation for untrusted WebSocket input. Returns a well-typed message
+ * or null if the payload is malformed. Nothing past this point should need to
+ * re-check field types.
+ */
+export function parseClientMessage(raw: unknown): ClientMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+
+  switch (m.type) {
+    case 'room:create':
+      return isStr(m.name, 200) ? { type: 'room:create', name: m.name } : null;
+    case 'room:join':
+      if (!isStr(m.code, 16) || !isStr(m.name, 200)) return null;
+      if (m.token !== undefined && !isStr(m.token, 128)) return null;
+      return { type: 'room:join', code: m.code, name: m.name, token: m.token as string | undefined };
+    case 'room:leave':
+    case 'lobby:start':
+    case 'lobby:rematch':
+    case 'lobby:backToLobby':
+    case 'game:tradeRequest':
+      return { type: m.type };
+    case 'lobby:switchTeam':
+      return isTeam(m.team) ? { type: m.type, team: m.team } : null;
+    case 'lobby:addCpu':
+      return isTeam(m.team) ? { type: m.type, team: m.team } : null;
+    case 'lobby:removeCpu':
+      return isStr(m.cpuId) ? { type: m.type, cpuId: m.cpuId } : null;
+    case 'lobby:setConfig': {
+      const pace = m.pace === 'Live' || m.pace === 'Turns' ? m.pace : undefined;
+      const dif = m.dif === 'easy' || m.dif === 'med' || m.dif === 'hard' ? m.dif : undefined;
+      return { type: m.type, pace, dif };
+    }
+    case 'game:dockPick':
+      return isStr(m.promptId) && isStr(m.value) ? { type: m.type, promptId: m.promptId, value: m.value } : null;
+    case 'game:tilePick':
+      return isStr(m.promptId) && isStr(m.tileKey) ? { type: m.type, promptId: m.promptId, tileKey: m.tileKey } : null;
+    case 'game:cardPick':
+      return isStr(m.promptId) && isCardIds(m.cardIds)
+        ? { type: m.type, promptId: m.promptId, cardIds: m.cardIds }
+        : null;
+    case 'game:tradeRespond':
+      return isStr(m.promptId) && typeof m.accept === 'boolean' && isCardIds(m.cardIds)
+        ? { type: m.type, promptId: m.promptId, accept: m.accept, cardIds: m.cardIds }
+        : null;
+    default:
+      return null;
+  }
+}
