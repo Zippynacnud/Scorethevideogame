@@ -1,3 +1,4 @@
+import { isValidPlayerColor } from '../src/game/colors.ts';
 import type { ClientMessage } from '../src/game/mpTypes.ts';
 
 const MAX_STR = 64;
@@ -18,12 +19,23 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
   const m = raw as Record<string, unknown>;
 
   switch (m.type) {
-    case 'room:create':
-      return isStr(m.name, 200) ? { type: 'room:create', name: m.name } : null;
-    case 'room:join':
+    case 'room:create': {
+      if (!isStr(m.name, 200)) return null;
+      const color = isValidPlayerColor(m.color) ? m.color : undefined;
+      return { type: 'room:create', name: m.name, ...(color ? { color } : undefined) };
+    }
+    case 'room:join': {
       if (!isStr(m.code, 16) || !isStr(m.name, 200)) return null;
       if (m.token !== undefined && !isStr(m.token, 128)) return null;
-      return { type: 'room:join', code: m.code, name: m.name, token: m.token as string | undefined };
+      const color = isValidPlayerColor(m.color) ? m.color : undefined;
+      return {
+        type: 'room:join',
+        code: m.code,
+        name: m.name,
+        token: m.token as string | undefined,
+        ...(color ? { color } : undefined),
+      };
+    }
     case 'room:leave':
     case 'lobby:start':
     case 'lobby:rematch':
@@ -32,6 +44,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return { type: m.type };
     case 'lobby:switchTeam':
       return isTeam(m.team) ? { type: m.type, team: m.team } : null;
+    case 'lobby:setColor':
+      return isValidPlayerColor(m.color) ? { type: m.type, color: m.color } : null;
     case 'lobby:addCpu':
       return isTeam(m.team) ? { type: m.type, team: m.team } : null;
     case 'lobby:removeCpu':
@@ -49,6 +63,9 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return isStr(m.promptId) && isCardIds(m.cardIds)
         ? { type: m.type, promptId: m.promptId, cardIds: m.cardIds }
         : null;
+    case 'game:playRunCard':
+      if (m.cardId !== undefined && !Number.isInteger(m.cardId)) return null;
+      return { type: m.type, ...(m.cardId !== undefined ? { cardId: m.cardId as number } : undefined) };
     case 'game:tradeRespond':
       return isStr(m.promptId) && typeof m.accept === 'boolean' && isCardIds(m.cardIds)
         ? { type: m.type, promptId: m.promptId, accept: m.accept, cardIds: m.cardIds }

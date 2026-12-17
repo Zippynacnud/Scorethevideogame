@@ -1,21 +1,6 @@
-import {
-  TILES,
-  botChooseMove,
-  CORNERS,
-  getLegalMoves,
-  pickRandom,
-} from '../board.ts';
-import {
-  aiPickCombo,
-  botReact,
-  calcTotal,
-  canPlayRole,
-  cardScore,
-  DIFFICULTY_CFG,
-  firstOfType,
-  mkDeck,
-  shuffle,
-} from '../cards.ts';
+import { CORNERS, TILES, getLegalMoves } from '../board.ts';
+import { calcTotal, canPlayRole, firstOfType, mkDeck } from '../cards.ts';
+import { pickTeamColor } from '../colors.ts';
 import type {
   ClientMessage,
   MatchPublicState,
@@ -23,47 +8,57 @@ import type {
   PlayerPrivateState,
   ServerDockView,
 } from '../mpTypes.ts';
-import type { Card, CoinOutcome, Difficulty, Pace, Pile, PlayerMeta, Role, Team } from '../types.ts';
+import { coinFlip, pickRandom, shuffle } from '../random.ts';
+import type { Card, CoinOutcome, Difficulty, Pace, PlayerMeta, Role, Team } from '../types.ts';
+import { DIFFICULTY_CFG, aiPickCombo, botChooseMove, botReact, cardScore } from './bots.ts';
+import { Piles } from './piles.ts';
 
-function randOutcome(): CoinOutcome {
-  const a = new Uint32Array(1);
-  globalThis.crypto.getRandomValues(a);
-  return a[0] / 4294967296 < 0.5 ? 'RUN' : 'CARD';
-}
+type DockTone = '' | 'run' | 'card' | 'ch' | 'atk' | 'def' | 'yel';
 
 type Timer = ReturnType<typeof setTimeout>;
 
-interface PendingDock {
+/** A prompt waiting on one player. `cancel` unblocks whoever is awaiting it when the prompt is abandoned. */
+interface PendingBase {
   promptId: string;
-  resolve: (value: string) => void;
   cancel: () => void;
+  /** Set while the player is offline: after a short wait a CPU answers for them. */
   fallbackTimer?: Timer;
 }
 
-interface PendingTile {
-  promptId: string;
+interface PendingDock extends PendingBase {
+  resolve: (value: string) => void;
+}
+
+interface PendingTile extends PendingBase {
+  range: number;
   legal: string[];
   resolve: (tileKey: string | null) => void;
-  cancel: () => void;
-  fallbackTimer?: Timer;
 }
 
-interface PendingCard {
-  promptId: string;
+interface PendingCard extends PendingBase {
   kind: 'discard' | 'challengePick' | 'tradeOffer';
   role?: Role;
   resolve: (cards: Card[] | null) => void;
-  cancel: () => void;
-  fallbackTimer?: Timer;
 }
 
-interface PendingTradeResp {
-  promptId: string;
+interface PendingTradeResp extends PendingBase {
   requiredCount: number;
   resolve: (res: { accept: boolean; cards: Card[] }) => void;
-  cancel: () => void;
-  fallbackTimer?: Timer;
 }
+
+/** Everything the phases of a Challenge share. `role` is mutated when a Yellow card swaps sides. */
+interface ChallengeCtx {
+  att: string;
+  def: string;
+  both: string[];
+  /** The human participants (CPUs need no UI). */
+  humans: string[];
+  g: number;
+  role: Record<string, Role>;
+}
+
+type Selection = { p: Card; e: Card | null } | null;
+type SayFn = (id: string, other: string) => { big: string; sub?: string; tone: DockTone };
 
 /** How the outside world (a websocket room, or the local single-player session) plugs into a match. */
 export interface MatchHost {
@@ -101,6 +96,11 @@ export interface MatchOptions {
   timeScale?: number;
 }
 
+const CHALLENGE_TIMER_MS = 10_000;
+const LIVE_HINT_DELAY_MS = 6_000;
+/** How long an offline player's prompt waits before a CPU answers for them. */
+const OFFLINE_PROMPT_FALLBACK_MS = 2_000;
+
 /**
  * The one and only Score rules engine. It runs identically inside the multiplayer server
  * and inside the browser for single-player; each plugs in through a `MatchHost`.
@@ -110,6 +110,7 @@ export class MatchEngine {
   dif: Difficulty = 'med';
   paused = false;
   private active = false;
+  private emitQueued = false;
   private readonly host: MatchHost;
   private readonly rollMs: number;
   private readonly timeScale: number;
@@ -127,8 +128,7 @@ export class MatchEngine {
   private trophies: Record<string, number> = {};
   private busy: Record<string, boolean> = {};
   private drawing: Record<string, boolean> = {};
-  private piles: Record<string, Pile> = {};
-  private split = false;
+  private piles!: Piles;
   private spinSeq = 0;
   private promptSeq = 0;
 
@@ -138,16 +138,16 @@ export class MatchEngine {
   private pickModeByPlayer: Record<string, PlayerPrivateState['pickMode']> = {};
   private idleByPlayer: Record<string, boolean> = {};
   private tradeReqByPlayer: Record<string, boolean> = {};
+  private runCardPickByPlayer: Record<string, Card | undefined> = {};
 
   private pendingDock: Record<string, PendingDock | null> = {};
   private pendingTile: Record<string, PendingTile | null> = {};
   private pendingCard: Record<string, PendingCard | null> = {};
   private pendingTradeResp: Record<string, PendingTradeResp | null> = {};
 
-
   constructor(host: MatchHost, opts: MatchOptions = {}) {
     this.host = host;
-    this.rollMs = opts.rollMs ?? 800;
+    this.rollMs = opts.rollMs ?? 680;
     this.timeScale = opts.timeScale ?? 1;
   }
 
@@ -163,6 +163,23 @@ export class MatchEngine {
 
   setDifficulty(dif: Difficulty) {
     this.dif = dif;
+  }
+
+  setPlayerColor(playerId: string, color: string) {
+    const target = this.matchPlayers[playerId];
+    if (!target || target.color === color) return;
+    const prevColor = target.color;
+    const clashCpu = this.order.find(
+      (id) => id !== playerId && !this.matchPlayers[id]?.human && this.matchPlayers[id]?.color === color
+    );
+    target.color = color;
+    if (clashCpu && this.matchPlayers[clashCpu]) {
+      const used = this.order.filter((id) => id !== clashCpu).map((id) => this.matchPlayers[id].color);
+      this.matchPlayers[clashCpu].color = !used.includes(prevColor)
+        ? prevColor
+        : pickTeamColor(this.matchPlayers[clashCpu].team, used);
+    }
+    this.emit();
   }
 
   setPaused(paused: boolean) {
@@ -181,13 +198,25 @@ export class MatchEngine {
     return this.order.filter((id) => this.matchPlayers[id]?.human);
   }
 
-  /** A human's connection dropped: if they are being waited on, a bot will answer for them shortly. */
+  /** A human's connection dropped: grey them out, stop idle actions, and resolve any active prompts quickly. */
   playerDisconnected(playerId: string) {
-    this.schedulePromptFallback(playerId);
+    if (this.idleByPlayer[playerId] && this.pendingDock[playerId]) {
+      const pd = this.pendingDock[playerId]!;
+      this.pendingDock[playerId] = null;
+      this.idleByPlayer[playerId] = false;
+      this.clearPromptFallback(playerId);
+      pd.resolve('offline');
+    } else {
+      this.schedulePromptFallback(playerId);
+    }
+    this.refreshTilePrompts();
+    this.emit();
   }
 
   playerReconnected(playerId: string) {
     this.clearPromptFallback(playerId);
+    this.refreshTilePrompts();
+    this.emit();
   }
 
   /** A human left for good mid-match: a CPU takes over their seat. */
@@ -199,7 +228,35 @@ export class MatchEngine {
     m.f = 'CPU';
     this.clearPromptFallback(playerId);
     this.resolveDisconnectedAsBot(playerId);
+    this.refreshTilePrompts();
     this.emit();
+  }
+
+  private boardPlayers(): Record<string, PlayerMeta> {
+    const out: Record<string, PlayerMeta> = {};
+    for (const id of this.order) {
+      const m = this.matchPlayers[id];
+      if (!m) continue;
+      out[id] = { ...m, connected: this.host.isConnected(id) };
+    }
+    return out;
+  }
+
+  private refreshTilePrompts() {
+    const bp = this.boardPlayers();
+    for (const id of Object.keys(this.pendingTile)) {
+      const pt = this.pendingTile[id];
+      if (!pt) continue;
+      const legal = getLegalMoves(id, pt.range, bp, this.order, this.pos, this.trophies, this.busy);
+      pt.legal = legal;
+      this.legalMovesByPlayer[id] = legal;
+      if (!legal.length) {
+        this.pendingTile[id] = null;
+        this.tilePromptIdByPlayer[id] = undefined;
+        this.clearPromptFallback(id);
+        pt.resolve(null);
+      }
+    }
   }
 
   publicState(): MatchPublicState {
@@ -239,8 +296,18 @@ export class MatchEngine {
     };
   }
 
+  /**
+   * Request a state push. Many engine steps change state several times in one synchronous run
+   * (play a card, draw up, set the dock message...), so pushes are coalesced into a single
+   * `stateChanged()` per tick. State is read when it flushes, so nothing is ever stale.
+   */
   private emit() {
-    if (this.active) this.host.stateChanged();
+    if (!this.active || this.emitQueued) return;
+    this.emitQueued = true;
+    queueMicrotask(() => {
+      this.emitQueued = false;
+      if (this.active) this.host.stateChanged();
+    });
   }
 
   /** Player input (game:* messages). Callers must already have validated the payload shape. */
@@ -288,7 +355,7 @@ export class MatchEngine {
           const rest = picked.filter((c) => c !== primary);
           if (rest.length > 0 && (rest.length > 1 || rest[0].t !== 'en')) return;
         } else if (p.kind === 'tradeOffer') {
-          // Empty selection cancels the trade offer cleanly
+          // Empty selection cancels the trade offer cleanly; otherwise offer 1 card
           if (picked.length === 0) {
             this.pendingCard[playerId] = null;
             this.pickModeByPlayer[playerId] = null;
@@ -296,12 +363,47 @@ export class MatchEngine {
             p.resolve(null);
             return;
           }
+          if (picked.length !== 1) return;
         }
 
         this.pendingCard[playerId] = null;
         this.pickModeByPlayer[playerId] = null;
         this.clearPromptFallback(playerId);
         p.resolve(picked);
+        return;
+      }
+
+      case 'game:playRunCard': {
+        if (!this.active || this.over) return;
+        if (!this.idleByPlayer[playerId] || this.busy[playerId]) {
+          this.host.toast(playerId, 'Play Run cards between moves');
+          return;
+        }
+        const pd = this.pendingDock[playerId];
+        if (!pd) return;
+        const hand = this.hands[playerId] || [];
+        const card =
+          msg.cardId !== undefined
+            ? hand.find((c) => c.id === msg.cardId && c.t === 'run')
+            : firstOfType(hand, 'run');
+        if (!card) return;
+        const twoMoves = getLegalMoves(
+          playerId,
+          2,
+          this.boardPlayers(),
+          this.order,
+          this.pos,
+          this.trophies,
+          this.busy
+        );
+        if (!twoMoves.length) {
+          this.host.toast(playerId, 'No legal moves');
+          return;
+        }
+        this.runCardPickByPlayer[playerId] = card;
+        this.pendingDock[playerId] = null;
+        this.clearPromptFallback(playerId);
+        pd.resolve('r');
         return;
       }
 
@@ -315,7 +417,11 @@ export class MatchEngine {
           (id) => id !== playerId && this.matchPlayers[id]?.team === this.matchPlayers[playerId]?.team
         );
         if (!mate) return;
-        if (this.matchPlayers[mate].human && (!this.idleByPlayer[mate] || this.busy[mate])) {
+        if (this.matchPlayers[mate].human && !this.host.isConnected(mate)) {
+          this.host.toast(playerId, `${this.matchPlayers[mate].f} is offline`);
+          return;
+        }
+        if (this.matchPlayers[mate].human && (this.busy[mate] || (this.pace === 'Live' && !this.idleByPlayer[mate]))) {
           this.host.toast(playerId, `${this.matchPlayers[mate].f} is busy`);
           return;
         }
@@ -362,55 +468,28 @@ export class MatchEngine {
     return `pr_${this.gid}_${this.promptSeq}`;
   }
 
+  private pendingsOf(playerId: string): PendingBase[] {
+    return [
+      this.pendingDock[playerId],
+      this.pendingTile[playerId],
+      this.pendingCard[playerId],
+      this.pendingTradeResp[playerId],
+    ].filter((p): p is NonNullable<typeof p> => Boolean(p));
+  }
+
   private clearPromptFallback(playerId: string) {
-    const d = this.pendingDock[playerId];
-    if (d?.fallbackTimer) clearTimeout(d.fallbackTimer);
-    const t = this.pendingTile[playerId];
-    if (t?.fallbackTimer) clearTimeout(t.fallbackTimer);
-    const c = this.pendingCard[playerId];
-    if (c?.fallbackTimer) clearTimeout(c.fallbackTimer);
-    const tr = this.pendingTradeResp[playerId];
-    if (tr?.fallbackTimer) clearTimeout(tr.fallbackTimer);
+    for (const p of this.pendingsOf(playerId)) {
+      if (p.fallbackTimer) clearTimeout(p.fallbackTimer);
+      p.fallbackTimer = undefined;
+    }
   }
 
   private schedulePromptFallback(playerId: string) {
     this.clearPromptFallback(playerId);
-    const d = this.pendingDock[playerId];
-    if (d) {
-      d.fallbackTimer = setTimeout(() => {
-        if (this.pendingDock[playerId] === d) {
-          this.pendingDock[playerId] = null;
-          this.resolveDisconnectedAsBot(playerId);
-        }
-      }, 10000);
-    }
-    const t = this.pendingTile[playerId];
-    if (t) {
-      t.fallbackTimer = setTimeout(() => {
-        if (this.pendingTile[playerId] === t) {
-          this.pendingTile[playerId] = null;
-          this.resolveDisconnectedAsBot(playerId);
-        }
-      }, 10000);
-    }
-    const c = this.pendingCard[playerId];
-    if (c) {
-      c.fallbackTimer = setTimeout(() => {
-        if (this.pendingCard[playerId] === c) {
-          this.pendingCard[playerId] = null;
-          this.resolveDisconnectedAsBot(playerId);
-        }
-      }, 10000);
-    }
-    const tr = this.pendingTradeResp[playerId];
-    if (tr) {
-      tr.fallbackTimer = setTimeout(() => {
-        if (this.pendingTradeResp[playerId] === tr) {
-          this.pendingTradeResp[playerId] = null;
-          this.pickModeByPlayer[playerId] = null;
-          tr.resolve({ accept: false, cards: [] });
-        }
-      }, 10000);
+    for (const p of this.pendingsOf(playerId)) {
+      p.fallbackTimer = setTimeout(() => {
+        if (this.pendingsOf(playerId).includes(p)) this.resolveDisconnectedAsBot(playerId);
+      }, OFFLINE_PROMPT_FALLBACK_MS);
     }
   }
 
@@ -418,14 +497,30 @@ export class MatchEngine {
     const d = this.pendingDock[playerId];
     if (d) {
       this.pendingDock[playerId] = null;
-      d.resolve('n');
+      if (this.idleByPlayer[playerId]) {
+        this.idleByPlayer[playerId] = false;
+        d.resolve('offline');
+      } else {
+        d.resolve('n');
+      }
     }
     const t = this.pendingTile[playerId];
     if (t) {
       this.pendingTile[playerId] = null;
       this.legalMovesByPlayer[playerId] = [];
+      this.tilePromptIdByPlayer[playerId] = undefined;
       const pick = t.legal.length
-        ? botChooseMove(playerId, t.legal, this.matchPlayers, this.order, this.pos, this.trophies, this.busy, this.dif)
+        ? botChooseMove(
+            playerId,
+            t.legal,
+            this.boardPlayers(),
+            this.order,
+            this.pos,
+            this.trophies,
+            this.busy,
+            this.dif,
+            this.hands[playerId]
+          )
         : null;
       t.resolve(pick);
     }
@@ -482,58 +577,92 @@ export class MatchEngine {
     });
   }
 
-  private getPile(p: string): Pile {
-    return this.split ? this.piles[this.matchPlayers[p].team] : this.piles.A;
+  private startChallengeTimer(
+    ms: number,
+    g: number,
+    onExpire: () => void
+  ): { cancel: () => void; remainingMs: () => number } {
+    let remaining = Math.max(0, ms * this.timeScale);
+    let stopped = false;
+    let lastTick = Date.now();
+    const step = Math.min(100, Math.max(20, Math.round(remaining / 10)));
+    const iv = setInterval(() => {
+      if (stopped || g !== this.gid || !this.active) {
+        clearInterval(iv);
+        return;
+      }
+      const now = Date.now();
+      const dt = now - lastTick;
+      lastTick = now;
+      if (this.paused) return;
+      remaining = Math.max(0, remaining - dt);
+      if (remaining <= 0) {
+        stopped = true;
+        clearInterval(iv);
+        onExpire();
+      }
+    }, step);
+    return {
+      cancel: () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(iv);
+      },
+      remainingMs: () => (this.timeScale > 0 ? Math.ceil(remaining / this.timeScale) : 0),
+    };
   }
 
-  private halftime() {
-    const ks = Object.keys(this.piles);
-    let all: Card[] = [];
-    ks.forEach((k) => {
-      all = all.concat(this.piles[k].disc);
-      this.piles[k].disc = [];
-    });
-    shuffle(all);
-    ks.forEach((k, i) => {
-      this.piles[k].deck = this.piles[k].deck.concat(all.filter((_, j) => j % ks.length === i));
-    });
-    for (const id of this.humanIds()) this.host.toast(id, 'Halftime · discards reshuffled');
+  private teamOf(p: string): Team {
+    return this.matchPlayers[p].team;
   }
 
   private drawCard(p: string): Card | undefined {
-    const pl = this.getPile(p);
-    if (!pl.deck.length) this.halftime();
-    return pl.deck.pop();
+    return this.piles.draw(this.teamOf(p));
   }
 
-  private tieDraw(p: string): Card {
-    let ks = Object.keys(this.piles).filter((k) => this.piles[k].deck.length);
-    if (!ks.length) {
-      this.halftime();
-      ks = Object.keys(this.piles).filter((k) => this.piles[k].deck.length);
-    }
-    const c = ks.length ? this.piles[pickRandom(ks)].deck.pop() : undefined;
-    if (c) this.getPile(p).disc.push(c);
-    return c || { id: -999, t: 'run', r: 0 };
+  private discard(p: string, c: Card) {
+    this.piles.discard(this.teamOf(p), c);
+  }
+
+  /** Does any opponent of `w` hold all 3 trophies (and so threaten to score)? */
+  private foeHasThreat(w: string): boolean {
+    const team = this.teamOf(w);
+    return this.order.some((e) => this.teamOf(e) !== team && this.trophies[e] >= 3);
   }
 
   private drawUp(p: string) {
+    let drew = false;
     while ((this.hands[p] || []).length < 5) {
       const c = this.drawCard(p);
       if (!c) break;
       this.hands[p].push(c);
+      drew = true;
     }
-    this.emit();
+    if (drew) this.emit();
   }
 
-  private useCard(p: string, c: Card) {
+  private useCard(p: string, c: Card, emit = true) {
     this.hands[p] = this.hands[p].filter((x) => x !== c);
-    this.getPile(p).disc.push(c);
-    this.emit();
+    this.discard(p, c);
+    if (emit) this.emit();
   }
 
-  private setPlayerMsg(playerId: string, big: string, sub?: string, tone: '' | 'run' | 'card' | 'ch' = '') {
-    this.dockByPlayer[playerId] = { kind: 'message', big, sub, tone };
+  private setPlayerMsg(
+    playerId: string,
+    big: string,
+    sub?: string,
+    tone: DockTone = '',
+    opts?: { timerMs?: number; timerKey?: string; subDelayMs?: number; subKey?: string; cards?: Card[] }
+  ) {
+    this.dockByPlayer[playerId] = {
+      kind: 'message',
+      big,
+      sub,
+      tone,
+      ...(opts?.cards?.length ? { cards: opts.cards } : undefined),
+      ...(opts?.subDelayMs !== undefined ? { subDelayMs: opts.subDelayMs, subKey: opts.subKey } : undefined),
+      ...(opts?.timerMs !== undefined ? { timerMs: opts.timerMs, timerKey: opts.timerKey } : undefined),
+    };
     this.emit();
   }
 
@@ -541,8 +670,9 @@ export class MatchEngine {
     playerId: string,
     big: string,
     sub: string | undefined,
-    tone: '' | 'run' | 'card' | 'ch',
-    opts: [string, string][]
+    tone: DockTone,
+    opts: [string, string][],
+    timer?: { timerMs?: number; timerKey?: string; cards?: Card[] }
   ): Promise<string> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
@@ -552,6 +682,8 @@ export class MatchEngine {
         sub,
         tone,
         promptId,
+        ...(timer?.cards?.length ? { cards: timer.cards } : undefined),
+        ...(timer?.timerMs !== undefined ? { timerMs: timer.timerMs, timerKey: timer.timerKey || promptId } : undefined),
         buttons: opts.map(([label, value], i) => ({ label, value, alt: i > 0 })),
       };
       this.pendingDock[playerId] = {
@@ -564,13 +696,14 @@ export class MatchEngine {
     });
   }
 
-  private pickTilePrompt(playerId: string, legal: string[]): Promise<string | null> {
+  private pickTilePrompt(playerId: string, legal: string[], range: number): Promise<string | null> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
       this.legalMovesByPlayer[playerId] = legal;
       this.tilePromptIdByPlayer[playerId] = promptId;
       this.pendingTile[playerId] = {
         promptId,
+        range,
         legal,
         resolve,
         cancel: () => resolve(null),
@@ -586,7 +719,8 @@ export class MatchEngine {
       this.dockByPlayer[playerId] = {
         kind: 'message',
         big: 'Card',
-        sub: this.pace === 'Live' ? undefined : 'You drew a card · tap one to discard',
+        sub: 'You drew a card · tap one to discard',
+        ...(this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
         tone: 'card',
       };
       this.pickModeByPlayer[playerId] = { promptId, kind: 'discard' };
@@ -601,17 +735,20 @@ export class MatchEngine {
     });
   }
 
-  private pickChallengeCardsPrompt(playerId: string, role: Role): Promise<{ p: Card; e: Card | null } | null> {
+  private pickChallengeCardsPrompt(
+    playerId: string,
+    role: Role,
+    timer?: { timerMs?: number; timerKey?: string }
+  ): Promise<{ p: Card; e: Card | null } | null> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
       this.dockByPlayer[playerId] = {
         kind: 'message',
         big: role === 'atk' ? 'Attack' : 'Defend',
-        sub:
-          this.pace === 'Live'
-            ? undefined
-            : `Pick ${role === 'atk' ? 'an Attack' : 'a Defense'} or Midfielder card, plus an optional Energy`,
-        tone: 'ch',
+        sub: `Pick ${role === 'atk' ? 'an Attack' : 'a Defense'} or Midfielder card, plus an optional Energy`,
+        ...(this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
+        tone: role,
+        ...(timer?.timerMs !== undefined ? { timerMs: timer.timerMs, timerKey: timer.timerKey || promptId } : undefined),
       };
       this.pickModeByPlayer[playerId] = { promptId, kind: 'challengePick', role };
       this.pendingCard[playerId] = {
@@ -638,7 +775,8 @@ export class MatchEngine {
       this.dockByPlayer[playerId] = {
         kind: 'message',
         big: 'Trade',
-        sub: this.pace === 'Live' ? undefined : 'Tap cards to swap with your teammate · same number back',
+        sub: 'Tap a card to offer your teammate',
+        ...(this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
         tone: 'ch',
       };
       this.pickModeByPlayer[playerId] = { promptId, kind: 'tradeOffer' };
@@ -655,14 +793,16 @@ export class MatchEngine {
   private askTradeRespondPrompt(
     mateId: string,
     fromName: string,
-    requiredCount: number
+    offeredCards: Card[]
   ): Promise<{ accept: boolean; cards: Card[] }> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
+      const requiredCount = offeredCards.length;
       this.dockByPlayer[mateId] = {
         kind: 'message',
-        big: 'Swap offer',
-        sub: `${fromName} wants to swap ${requiredCount} card${requiredCount > 1 ? 's' : ''}`,
+        big: `${fromName} offers`,
+        sub: 'Select a card in hand to trade back',
+        cards: offeredCards,
         tone: 'ch',
       };
       this.pickModeByPlayer[mateId] = {
@@ -683,7 +823,7 @@ export class MatchEngine {
   }
 
   private async spinCoin(w: string, g: number): Promise<CoinOutcome> {
-    const out = randOutcome();
+    const out = coinFlip();
     const isHuman = this.matchPlayers[w].human;
     const cols = ['#7ed957', '#ff3131', '#fddc5c', '#38b6ff'];
 
@@ -701,20 +841,20 @@ export class MatchEngine {
     // Broadcast silent chip flash to other players (and never audio to other players)
     const steps = [0, 0.11, 0.27, 0.51, 0.84];
     for (let i = 0; i < steps.length; i++) {
-      const waitMs = i === 0 ? 40 : Math.round((steps[i] - steps[i - 1]) * this.rollMs);
+      const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * this.rollMs);
       await this.sleep(waitMs, g);
       if (this.busy[w] || this.over) break;
       for (const id of this.humanIds()) {
-        if (id !== w) this.host.chipFlash(id, { playerId: w, color: cols[i % 4], durationMs: 220 });
+        if (id !== w) this.host.chipFlash(id, { playerId: w, color: cols[i % 4], durationMs: 140 });
       }
     }
 
-    const remaining = Math.max(80, Math.round((1 - steps[steps.length - 1]) * this.rollMs));
+    const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * this.rollMs));
     await this.sleep(remaining, g);
 
     const endColor = out === 'RUN' ? '#5ec164' : '#ff3131';
     for (const id of this.humanIds()) {
-      if (id !== w) this.host.chipFlash(id, { playerId: w, color: endColor, label: out, durationMs: 1400 });
+      if (id !== w) this.host.chipFlash(id, { playerId: w, color: endColor, label: out, durationMs: 1200 });
     }
     return out;
   }
@@ -748,6 +888,29 @@ export class MatchEngine {
     this.emit();
   }
 
+  /** Show each side of a Challenge its own message (and a neutral one to everyone else in Turns pace). */
+  private challengeSay(ctx: ChallengeCtx, fn: SayFn) {
+    const { att, def, both, humans } = ctx;
+    for (const id of humans) {
+      const other = id === att ? def : att;
+      this.dockByPlayer[id] = { kind: 'message', ...fn(id, other) };
+    }
+    if (this.pace === 'Turns') {
+      for (const id of this.humanIds()) {
+        if (!both.includes(id)) {
+          this.dockByPlayer[id] = {
+            kind: 'message',
+            big: `${this.matchPlayers[att].f} vs ${this.matchPlayers[def].f}`,
+            sub: 'Challenge in progress',
+            tone: 'ch',
+          };
+        }
+      }
+    }
+    this.emit();
+  }
+
+  /** A Challenge: reactions (Yellow/Red) -> card picks -> reveal -> optional tie-break -> trophy. */
   private async runChallenge(att: string, def: string, g: number) {
     this.busy[att] = true;
     this.busy[def] = true;
@@ -755,138 +918,183 @@ export class MatchEngine {
     this.cancelPlayerPrompts(def);
 
     const both = [att, def];
-    const humanParticipants = both.filter((id) => this.matchPlayers[id]?.human);
-
-    const sayParticipants = (
-      fn: (id: string, other: string) => { big: string; sub?: string; tone: '' | 'run' | 'card' | 'ch' }
-    ) => {
-      for (const id of humanParticipants) {
-        const other = id === att ? def : att;
-        const msg = fn(id, other);
-        this.dockByPlayer[id] = { kind: 'message', ...msg };
-      }
-      if (this.pace === 'Turns') {
-        for (const id of this.humanIds()) {
-          if (!both.includes(id)) {
-            this.dockByPlayer[id] = {
-              kind: 'message',
-              big: `${this.matchPlayers[att].f} vs ${this.matchPlayers[def].f}`,
-              sub: 'Challenge in progress',
-              tone: 'ch',
-            };
-          }
-        }
-      }
-      this.emit();
+    const ctx: ChallengeCtx = {
+      att,
+      def,
+      both,
+      humans: both.filter((id) => this.matchPlayers[id]?.human),
+      g,
+      role: { [att]: 'atk', [def]: 'def' },
     };
 
     try {
-      await this.sleep(450, g);
-      const role: Record<string, Role> = { [att]: 'atk', [def]: 'def' };
-
-      sayParticipants((id) => ({
+      await this.sleep(320, g);
+      this.challengeSay(ctx, (id) => ({
         big: 'Challenge!',
         sub: `${att === id ? 'You attack ' : `${this.matchPlayers[att].f} attacks `}${
           def === id ? 'you' : this.matchPlayers[def].f
         }`,
         tone: 'ch',
       }));
-      for (const id of humanParticipants) {
-        this.host.sound(id, 'beepLow');
-      }
-      await this.sleep(humanParticipants.length ? 1000 : 700, g);
+      for (const id of ctx.humans) this.host.sound(id, 'beepLow');
+      await this.sleep(ctx.humans.length ? 850 : 550, g);
 
-      let cur = att;
-      let passes = 0;
-      while (passes < 2) {
-        const o = cur === att ? def : att;
-        const y = firstOfType(this.hands[cur], 'yel');
-        const r = firstOfType(this.hands[cur], 'red');
-        let act: 'y' | 'r' | 'n' = 'n';
+      if ((await this.challengeReactions(ctx)) === 'kamikaze') return;
+      const sel = await this.challengePicks(ctx);
+      let winner = await this.challengeCompare(ctx, sel);
+      if (!winner) winner = await this.challengeTieBreak(ctx);
+      await this.challengeAward(ctx, winner);
+    } finally {
+      this.busy[att] = false;
+      this.busy[def] = false;
+    }
+  }
 
-        if (this.matchPlayers[cur].human) {
-          if (y || r) {
-            if (this.matchPlayers[o].human) {
-              this.setPlayerMsg(o, 'Before the countdown', `Waiting for ${this.matchPlayers[cur].f}…`, 'ch');
-            }
-            const op: [string, string][] = [];
-            if (y) op.push([this.pace === 'Live' ? 'Yellow' : 'Yellow · reverse', 'y']);
-            if (r) op.push([this.pace === 'Live' ? 'Red' : 'Red · kamikaze', 'r']);
-            op.push(['Play cards', 'n']);
+  /** Players may flip roles (Yellow) or blow everything up (Red) before cards are chosen. */
+  private async challengeReactions(ctx: ChallengeCtx): Promise<'proceed' | 'kamikaze'> {
+    const { att, def, both, humans: humanParticipants, g, role } = ctx;
+    const sayParticipants = (fn: SayFn) => this.challengeSay(ctx, fn);
+    let cur = att;
+    let passes = 0;
+    while (passes < 2) {
+      const o = cur === att ? def : att;
+      const y = firstOfType(this.hands[cur], 'yel');
+      const r = firstOfType(this.hands[cur], 'red');
+      let act: 'y' | 'r' | 'n' = 'n';
+
+      if (this.matchPlayers[cur].human && this.host.isConnected(cur)) {
+        if (y || r) {
+          const yrKey = `yr_${g}_${++this.promptSeq}`;
+          if (this.matchPlayers[o].human && this.host.isConnected(o)) {
+            this.setPlayerMsg(o, 'Before the countdown', `Waiting for ${this.matchPlayers[cur].f}…`, 'ch', {
+              timerMs: CHALLENGE_TIMER_MS,
+              timerKey: yrKey,
+            });
+          }
+          const op: [string, string][] = [];
+          if (y) op.push([this.pace === 'Live' ? 'Yellow' : 'Yellow · reverse', 'y']);
+          if (r) op.push([this.pace === 'Live' ? 'Red' : 'Red · kamikaze', 'r']);
+          op.push(['Play cards', 'n']);
+          const yrTimer = this.startChallengeTimer(CHALLENGE_TIMER_MS, g, () => {
+            const pd = this.pendingDock[cur];
+            if (!pd) return;
+            this.pendingDock[cur] = null;
+            this.clearPromptFallback(cur);
+            pd.resolve('n');
+          });
+          try {
             act = (await this.askDockPrompt(
               cur,
               'Before the countdown',
               `You are ${role[cur] === 'atk' ? 'attacking' : 'defending'}`,
-              'ch',
-              op
+              role[cur],
+              op,
+              { timerMs: CHALLENGE_TIMER_MS, timerKey: yrKey }
             )) as 'y' | 'r' | 'n';
+          } finally {
+            yrTimer.cancel();
           }
-        } else {
-          act = botReact(cur, o, role, this.hands, this.trophies, this.matchPlayers, this.dif);
         }
-
-        if (act === 'y' && !y) act = 'n';
-        if (act === 'r' && !r) act = 'n';
-
-        if (act === 'y' && y) {
-          this.useCard(cur, y);
-          const tmp = role[att];
-          role[att] = role[def];
-          role[def] = tmp;
-          for (const id of humanParticipants) {
-            this.host.sound(id, 'beepHigh');
-          }
-          sayParticipants((id) => ({
-            big: 'Yellow card',
-            sub: `${cur === id ? 'You' : this.matchPlayers[cur].f} reversed the roles · you now ${
-              role[id] === 'atk' ? 'attack' : 'defend'
-            }`,
-            tone: 'ch',
-          }));
-          await this.sleep(humanParticipants.length ? 1500 : 800, g);
-          passes = 0;
-        } else if (act === 'r' && r) {
-          this.useCard(cur, r);
-          for (const id of humanParticipants) {
-            this.host.sound(id, 'boom');
-          }
-          sayParticipants(() => ({
-            big: 'Red card',
-            sub: 'Kamikaze! Both hands are discarded. No trophy.',
-            tone: 'card',
-          }));
-          await this.sleep(humanParticipants.length ? 1700 : 900, g);
-          both.forEach((p) => {
-            this.hands[p].forEach((c) => this.getPile(p).disc.push(c));
-            this.hands[p] = [];
-            this.sendCorner(p);
-          });
-          both.forEach((p) => this.drawUp(p));
-          return;
-        } else {
-          passes += 1;
-        }
-        cur = o;
+      } else if (!this.matchPlayers[cur].human) {
+        act = botReact(cur, o, role, this.hands, this.trophies, this.matchPlayers, this.dif);
+      } else {
+        act = 'n';
       }
 
-      const sel: Record<string, { p: Card; e: Card | null } | null> = {};
+      if (act === 'y' && !y) act = 'n';
+      if (act === 'r' && !r) act = 'n';
+
+      if (act === 'y' && y) {
+        this.useCard(cur, y);
+        const tmp = role[att];
+        role[att] = role[def];
+        role[def] = tmp;
+        for (const id of humanParticipants) {
+          this.host.sound(id, 'beepHigh');
+        }
+        sayParticipants((id) => ({
+          big: 'Yellow card',
+          sub: `${cur === id ? 'You' : this.matchPlayers[cur].f} reversed the roles · you now ${
+            role[id] === 'atk' ? 'attack' : 'defend'
+          }`,
+          tone: 'yel',
+        }));
+        await this.sleep(humanParticipants.length ? 1000 : 650, g);
+        passes = 0;
+      } else if (act === 'r' && r) {
+        this.useCard(cur, r);
+        for (const id of humanParticipants) {
+          this.host.sound(id, 'boom');
+        }
+        sayParticipants(() => ({
+          big: 'Red card',
+          sub: 'Kamikaze! Both hands are discarded. No trophy.',
+          tone: 'card',
+        }));
+        await this.sleep(humanParticipants.length ? 1450 : 760, g);
+        both.forEach((p) => {
+          this.hands[p].forEach((c) => this.discard(p, c));
+          this.hands[p] = [];
+          this.sendCorner(p);
+        });
+        both.forEach((p) => this.drawUp(p));
+        return 'kamikaze';
+      } else {
+        passes += 1;
+      }
+      cur = o;
+    }
+    return 'proceed';
+  }
+
+  /** Both sides choose cards at once (humans against a shared timer; CPUs instantly). */
+  private async challengePicks(ctx: ChallengeCtx): Promise<Record<string, Selection>> {
+    const { att, def, both, humans: humanParticipants, g, role } = ctx;
+    const sel: Record<string, { p: Card; e: Card | null } | null> = {};
+    const pickKey = `chp_${g}_${++this.promptSeq}`;
+    const pickTimer = humanParticipants.length
+      ? this.startChallengeTimer(CHALLENGE_TIMER_MS, g, () => {
+          for (const p of both) {
+            const pending = this.pendingCard[p];
+            if (!this.matchPlayers[p].human || !pending || pending.kind !== 'challengePick') continue;
+            this.pendingCard[p] = null;
+            this.pickModeByPlayer[p] = null;
+            this.clearPromptFallback(p);
+            const playable = (this.hands[p] || []).filter((c) => canPlayRole(c, role[p]));
+            const randCard = playable.length ? pickRandom(playable) : null;
+            if (randCard) this.host.toast(p, 'Time up · random card played');
+            pending.resolve(randCard ? [randCard] : null);
+          }
+        })
+      : null;
+
+    try {
       await Promise.all(
         both.map(async (p) => {
-          if (this.matchPlayers[p].human) {
+          if (this.matchPlayers[p].human && this.host.isConnected(p)) {
             const canPlay = this.hands[p].some((c) => canPlayRole(c, role[p]));
             if (!canPlay) {
               sel[p] = null;
               const other = p === att ? def : att;
-              if (this.matchPlayers[other].human) {
-                this.setPlayerMsg(p, 'No playable card', `Waiting for ${this.matchPlayers[other].f}…`, 'ch');
+              if (this.matchPlayers[other].human && this.host.isConnected(other)) {
+                this.setPlayerMsg(p, 'No playable card', `Waiting for ${this.matchPlayers[other].f}…`, 'ch', {
+                  timerMs: pickTimer ? pickTimer.remainingMs() : CHALLENGE_TIMER_MS,
+                  timerKey: pickKey,
+                });
               }
               return;
             }
-            const picked = await this.pickChallengeCardsPrompt(p, role[p]);
+            const picked = await this.pickChallengeCardsPrompt(p, role[p], {
+              timerMs: CHALLENGE_TIMER_MS,
+              timerKey: pickKey,
+            });
             sel[p] = picked;
             const other = p === att ? def : att;
-            if (this.matchPlayers[other].human && sel[other] === undefined) {
-              this.setPlayerMsg(p, 'Locked in', `Waiting for ${this.matchPlayers[other].f}…`, 'ch');
+            if (this.matchPlayers[other].human && this.host.isConnected(other) && sel[other] === undefined) {
+              this.setPlayerMsg(p, 'Locked in', `Waiting for ${this.matchPlayers[other].f}…`, 'ch', {
+                timerMs: pickTimer ? pickTimer.remainingMs() : 0,
+                timerKey: pickKey,
+              });
             }
           } else {
             const picked = aiPickCombo(this.hands[p], role[p], this.dif);
@@ -894,166 +1102,192 @@ export class MatchEngine {
           }
         })
       );
+    } finally {
+      pickTimer?.cancel();
+    }
+    return sel;
+  }
 
-      let winner: string | null = null;
-      if (!sel[att] && !sel[def]) {
-        sayParticipants(() => ({ big: 'Both forfeit', sub: 'Settled by a tie-break', tone: 'ch' }));
-        await this.sleep(humanParticipants.length ? 1300 : 600, g);
-      } else if (!sel[att] || !sel[def]) {
-        const lp = !sel[att] ? att : def;
-        winner = lp === att ? def : att;
-        sayParticipants((id) => ({
-          big: 'Forfeit',
-          sub: `${lp === id ? 'You have no ' : `${this.matchPlayers[lp].f} has no `}${
-            role[lp] === 'atk' ? 'Attack' : 'Defense'
-          } or Midfielder card`,
-          tone: winner === id ? 'run' : 'card',
-        }));
-        await this.sleep(humanParticipants.length ? 1700 : 700, g);
+  /** Compare picks. Returns the winner, or null when it's a tie or both sides forfeited. */
+  private async challengeCompare(ctx: ChallengeCtx, sel: Record<string, Selection>): Promise<string | null> {
+    const { att, def, both, humans: humanParticipants, g, role } = ctx;
+    const sayParticipants = (fn: SayFn) => this.challengeSay(ctx, fn);
+    let winner: string | null = null;
+    if (!sel[att] && !sel[def]) {
+      sayParticipants(() => ({ big: 'Both forfeit', sub: 'Settled by a tie-break', tone: 'ch' }));
+      await this.sleep(humanParticipants.length ? 1100 : 500, g);
+    } else if (!sel[att] || !sel[def]) {
+      const lp = !sel[att] ? att : def;
+      winner = lp === att ? def : att;
+      sayParticipants((id) => ({
+        big: 'Forfeit',
+        sub: `${lp === id ? 'You have no ' : `${this.matchPlayers[lp].f} has no `}${
+          role[lp] === 'atk' ? 'Attack' : 'Defense'
+        } or Midfielder card`,
+        tone: winner === id ? 'run' : 'card',
+      }));
+      await this.sleep(humanParticipants.length ? 1450 : 640, g);
+    } else {
+      if (humanParticipants.length) {
+        for (let n = 3; n > 0; n--) {
+          for (const id of humanParticipants) {
+            this.dockByPlayer[id] = { kind: 'countdown', count: n };
+            this.host.sound(id, 'cdTick');
+          }
+          this.emit();
+          await this.sleep(550, g);
+        }
+        for (const id of humanParticipants) {
+          this.dockByPlayer[id] = { kind: 'message', big: 'Go!', tone: 'ch' };
+          this.host.sound(id, 'cdGo');
+        }
+        this.emit();
+        await this.sleep(320, g);
       } else {
-        if (humanParticipants.length) {
-          for (let n = 3; n > 0; n--) {
-            for (const id of humanParticipants) {
-              this.dockByPlayer[id] = { kind: 'countdown', count: n };
-              this.host.sound(id, 'cdTick');
-            }
-            this.emit();
-            await this.sleep(650, g);
-          }
-          for (const id of humanParticipants) {
-            this.dockByPlayer[id] = { kind: 'message', big: 'Go!', tone: 'ch' };
-            this.host.sound(id, 'cdGo');
-          }
-          this.emit();
-          await this.sleep(400, g);
-        } else {
-          await this.sleep(700, g);
-        }
+        await this.sleep(550, g);
+      }
 
-        const playedCards: Record<string, Card[]> = {};
-        const totals: Record<string, number> = {};
-        both.forEach((p) => {
-          const chosen = sel[p]!;
-          playedCards[p] = chosen.e ? [chosen.p, chosen.e] : [chosen.p];
-          totals[p] = calcTotal(chosen.p, chosen.e);
-          playedCards[p].forEach((c) => {
-            this.hands[p] = this.hands[p].filter((x) => x !== c);
-            this.getPile(p).disc.push(c);
-          });
+      const playedCards: Record<string, Card[]> = {};
+      const totals: Record<string, number> = {};
+      both.forEach((p) => {
+        const chosen = sel[p]!;
+        playedCards[p] = chosen.e ? [chosen.p, chosen.e] : [chosen.p];
+        totals[p] = calcTotal(chosen.p, chosen.e);
+        playedCards[p].forEach((c) => {
+          this.hands[p] = this.hands[p].filter((x) => x !== c);
+          this.discard(p, c);
         });
-
-        if (humanParticipants.length) {
-          for (const id of humanParticipants) {
-            const other = id === att ? def : att;
-            this.dockByPlayer[id] = {
-              kind: 'reveal',
-              title: 'Reveal',
-              oppName: this.matchPlayers[other].f,
-              oppCards: playedCards[other],
-              oppTotal: totals[other],
-              myCards: playedCards[id],
-              myTotal: totals[id],
-            };
-          }
-          this.emit();
-          await this.sleep(2300, g);
-        } else {
-          this.emit();
-        }
-
-        winner = totals[att] > totals[def] ? att : totals[def] > totals[att] ? def : null;
-      }
-
-      let tieRounds = 0;
-      while (!winner) {
-        const a = this.tieDraw(att);
-        const b = this.tieDraw(def);
-        if (humanParticipants.length) {
-          for (const id of humanParticipants) {
-            const other = id === att ? def : att;
-            const myCard = id === att ? a : b;
-            const oppCard = id === att ? b : a;
-            this.host.sound(id, 'cdGo');
-            this.dockByPlayer[id] = {
-              kind: 'reveal',
-              title: 'Tie-break · highest card wins',
-              oppName: this.matchPlayers[other].f,
-              oppCards: [oppCard],
-              oppTotal: oppCard.r,
-              myCards: [myCard],
-              myTotal: myCard.r,
-            };
-          }
-          this.emit();
-          await this.sleep(2000, g);
-        } else {
-          await this.sleep(700, g);
-        }
-        winner = a.r > b.r ? att : b.r > a.r ? def : null;
-        // Safety valve: never loop forever if piles run dry and every draw ties
-        if (!winner && ++tieRounds >= 8) winner = Math.random() < 0.5 ? att : def;
-      }
-
-      const loser = winner === att ? def : att;
-      this.trophies[winner] = Math.min(3, this.trophies[winner] + 1);
-      this.sendCorner(loser);
-
-      if (this.matchPlayers[winner].human) {
-        this.host.sound(winner, 'trophy');
-      }
+      });
 
       if (humanParticipants.length) {
-        sayParticipants((id) => ({
-          big: winner === id ? 'You win!' : `${this.matchPlayers[winner!].f} wins`,
-          sub: `Trophy flipped · ${winner === id ? this.matchPlayers[loser].f : 'you'} ${
-            winner === id ? 'goes' : 'go'
-          } back to a corner`,
-          tone: winner === id ? 'run' : 'card',
-        }));
+        for (const id of humanParticipants) {
+          const other = id === att ? def : att;
+          this.dockByPlayer[id] = {
+            kind: 'reveal',
+            title: 'Reveal',
+            oppName: this.matchPlayers[other].f,
+            oppCards: playedCards[other],
+            oppTotal: totals[other],
+            myCards: playedCards[id],
+            myTotal: totals[id],
+          };
+        }
+        this.emit();
+        await this.sleep(2050, g);
+      } else {
+        this.emit();
       }
-      for (const id of this.humanIds()) {
-        if (!both.includes(id)) this.host.toast(id, `${this.matchPlayers[winner].f} won a Challenge`);
-      }
-      this.emit();
-      await this.sleep(humanParticipants.length ? 1700 : 900, g);
-      this.drawUp(att);
-      this.drawUp(def);
-    } finally {
-      this.busy[att] = false;
-      this.busy[def] = false;
+
+      winner = totals[att] > totals[def] ? att : totals[def] > totals[att] ? def : null;
     }
+    return winner;
+  }
+
+  /** Highest drawn card wins; repeats until someone does. */
+  private async challengeTieBreak(ctx: ChallengeCtx): Promise<string> {
+    const { att, def, humans: humanParticipants, g } = ctx;
+    let winner: string | null = null;
+    let tieRounds = 0;
+    while (!winner) {
+      const a = this.piles.tieDraw(this.teamOf(att));
+      const b = this.piles.tieDraw(this.teamOf(def));
+      if (humanParticipants.length) {
+        for (const id of humanParticipants) {
+          const other = id === att ? def : att;
+          const myCard = id === att ? a : b;
+          const oppCard = id === att ? b : a;
+          this.host.sound(id, 'cdGo');
+          this.dockByPlayer[id] = {
+            kind: 'reveal',
+            title: 'Tie-break · highest card wins',
+            oppName: this.matchPlayers[other].f,
+            oppCards: [oppCard],
+            oppTotal: oppCard.r,
+            myCards: [myCard],
+            myTotal: myCard.r,
+          };
+        }
+        this.emit();
+        await this.sleep(1800, g);
+      } else {
+        await this.sleep(640, g);
+      }
+      winner = a.r > b.r ? att : b.r > a.r ? def : null;
+      // Safety valve: never loop forever if piles run dry and every draw ties
+      if (!winner && ++tieRounds >= 8) winner = Math.random() < 0.5 ? att : def;
+    }
+    return winner;
+  }
+
+  private async challengeAward(ctx: ChallengeCtx, winner: string) {
+    const { att, def, both, humans: humanParticipants, g } = ctx;
+    const sayParticipants = (fn: SayFn) => this.challengeSay(ctx, fn);
+    const loser = winner === att ? def : att;
+    this.trophies[winner] = Math.min(3, this.trophies[winner] + 1);
+    this.sendCorner(loser);
+
+    if (this.matchPlayers[winner].human) {
+      this.host.sound(winner, 'trophy');
+    }
+
+    if (humanParticipants.length) {
+      sayParticipants((id) => ({
+        big: winner === id ? 'You win!' : `${this.matchPlayers[winner].f} wins`,
+        sub: `Trophy flipped · ${winner === id ? this.matchPlayers[loser].f : 'you'} ${
+          winner === id ? 'goes' : 'go'
+        } back to a corner`,
+        tone: winner === id ? 'run' : 'card',
+      }));
+    }
+    for (const id of this.humanIds()) {
+      if (!both.includes(id)) this.host.toast(id, `${this.matchPlayers[winner].f} won a Challenge`);
+    }
+    this.emit();
+    await this.sleep(humanParticipants.length ? 1450 : 760, g);
+    this.drawUp(att);
+    this.drawUp(def);
   }
 
   private async moveFlow(w: string, range: number, isRun: boolean, g: number) {
     const human = this.matchPlayers[w].human;
     if (!human) {
-      await this.sleep(500, g);
+      await this.sleep(420, g);
       if (this.busy[w] || this.over) return;
     }
 
-    let legal = getLegalMoves(w, range, this.matchPlayers, this.order, this.pos, this.trophies, this.busy);
+    let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
     if (!legal.length) {
       if (human) {
         this.setPlayerMsg(w, 'No moves', 'Nowhere to go');
-        await this.sleep(900, g);
+        await this.sleep(760, g);
       }
       return;
     }
 
     let to: string | null = null;
     if (human) {
+      const moveKey = `mv_${g}_${++this.promptSeq}`;
       this.setPlayerMsg(
         w,
         'Run',
-        this.pace === 'Live'
-          ? undefined
-          : `Tap a glowing tile${range > 1 ? ' (1 or 2 spaces)' : ''} · the outlined tile starts a Challenge`,
-        'run'
+        `Tap a glowing tile${range > 1 ? ' (1 or 2 spaces)' : ''} · the outlined tile starts a Challenge`,
+        'run',
+        this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: moveKey } : undefined
       );
-      to = await this.pickTilePrompt(w, legal);
+      to = await this.pickTilePrompt(w, legal, range);
       if (!to || this.busy[w] || this.over) return;
     } else {
-      to = botChooseMove(w, legal, this.matchPlayers, this.order, this.pos, this.trophies, this.busy, this.dif);
+      to = botChooseMove(
+        w,
+        legal,
+        this.boardPlayers(),
+        this.order,
+        this.pos,
+        this.trophies,
+        this.busy,
+        this.dif,
+        this.hands[w]
+      );
       const tg = this.order.find((q) => q !== w && this.pos[q] === to);
       if (tg) {
         while (this.drawing[tg] && !this.busy[w] && !this.busy[tg]) await this.sleep(100, g);
@@ -1061,7 +1295,7 @@ export class MatchEngine {
       if (this.busy[w] || this.over) return;
     }
 
-    legal = getLegalMoves(w, range, this.matchPlayers, this.order, this.pos, this.trophies, this.busy);
+    legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
     if (!to || !legal.includes(to)) return;
 
     this.pos[w] = to;
@@ -1070,20 +1304,24 @@ export class MatchEngine {
 
     const goal = TILES[to]?.goal;
     if (goal && goal === (this.matchPlayers[w].team === 'B' ? 1 : 2)) {
-      await this.sleep(500, g);
+      await this.sleep(340, g);
       this.winGame(w);
       return;
     }
     if (isRun) this.drawUp(w);
 
     const defender = this.order.find(
-      (q) => q !== w && this.pos[q] === to && this.matchPlayers[q].team !== this.matchPlayers[w].team
+      (q) =>
+        q !== w &&
+        this.pos[q] === to &&
+        this.matchPlayers[q].team !== this.matchPlayers[w].team &&
+        this.host.isConnected(q)
     );
     if (defender) {
       await this.runChallenge(w, defender, g);
       return;
     }
-    await this.sleep(650, g);
+    if (!human) await this.sleep(340, g);
   }
 
   private async cardFlow(w: string, g: number) {
@@ -1097,30 +1335,26 @@ export class MatchEngine {
       const picked = await this.pickDiscardPrompt(w);
       this.drawing[w] = false;
       if (picked && !this.busy[w] && !this.over) {
-        this.useCard(w, picked);
+        this.useCard(w, picked, false);
       }
     } else {
-      const thr = this.order.some(
-        (e) => this.matchPlayers[e].team !== this.matchPlayers[w].team && this.trophies[e] >= 3
-      );
+      const thr = this.foeHasThreat(w);
       const worst = this.hands[w].reduce((a, b) => (cardScore(thr, b) < cardScore(thr, a) ? b : a));
       this.useCard(w, worst);
-      await this.sleep(600, g);
+      await this.sleep(420, g);
     }
   }
 
   private async botAct(w: string, g: number) {
-    const thr = this.order.some(
-      (e) => this.matchPlayers[e].team !== this.matchPlayers[w].team && this.trophies[e] >= 3
-    );
+    const thr = this.foeHasThreat(w);
     const rc = firstOfType(this.hands[w], 'run');
     const pr = Math.min(1, (thr ? 0.8 : this.trophies[w] >= 3 ? 0.7 : 0.3) * DIFFICULTY_CFG[this.dif].run);
-    const twoMoves = getLegalMoves(w, 2, this.matchPlayers, this.order, this.pos, this.trophies, this.busy);
+    const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
 
     if (rc && Math.random() < pr && twoMoves.length) {
       this.useCard(w, rc);
       for (const id of this.humanIds()) {
-        this.host.chipFlash(id, { playerId: w, color: '', label: 'RUN CARD', durationMs: 1400 });
+        this.host.chipFlash(id, { playerId: w, color: '', label: 'RUN CARD', durationMs: 1200 });
       }
       await this.moveFlow(w, 2, true, g);
       return;
@@ -1128,7 +1362,7 @@ export class MatchEngine {
 
     const out = await this.spinCoin(w, g);
     if (this.busy[w] || this.over) return;
-    await this.sleep(300, g);
+    await this.sleep(210, g);
     if (this.busy[w] || this.over) return;
     if (out === 'RUN') await this.moveFlow(w, 1, false, g);
     else await this.cardFlow(w, g);
@@ -1141,74 +1375,122 @@ export class MatchEngine {
     const offer = await this.pickTradeOfferPrompt(w);
     if (!offer || !offer.length || this.busy[w] || this.over) return;
 
-    if (!this.matchPlayers[mate].human) {
-      const mateThr = this.order.some(
-        (e) => this.matchPlayers[e].team !== this.matchPlayers[mate].team && this.trophies[e] >= 3
-      );
-      const give = this.hands[mate]
-        .slice()
-        .sort((a, b) => cardScore(mateThr, a) - cardScore(mateThr, b))
-        .slice(0, offer.length);
-      const n = give.length;
-      const out = offer.slice(0, n);
-      let ov = 0;
-      let gv = 0;
-      out.forEach((c) => (ov += cardScore(mateThr, c)));
-      give.forEach((c) => (gv += cardScore(mateThr, c)));
+    const offeredCard = offer[0];
+    if (!this.hands[w]?.includes(offeredCard) || !(this.hands[mate]?.length > 0)) return;
+    const out = [offeredCard];
 
-      if (ov + 0.2 * n < gv) {
+    if (!this.matchPlayers[mate].human) {
+      const mateThr = this.foeHasThreat(mate);
+      const giveCard = this.hands[mate]
+        .slice()
+        .sort((a, b) => cardScore(mateThr, a) - cardScore(mateThr, b))[0];
+      if (!giveCard) return;
+
+      const ov = cardScore(mateThr, offeredCard);
+      const gv = cardScore(mateThr, giveCard);
+      if (ov + 0.2 < gv) {
         this.setPlayerMsg(w, 'No deal', 'Your teammate keeps their cards', 'ch');
-        await this.sleep(1400, g);
+        await this.sleep(1100, g);
         return;
       }
 
-      this.hands[w] = this.hands[w].filter((c) => !out.includes(c)).concat(give);
-      this.hands[mate] = this.hands[mate].filter((c) => !give.includes(c)).concat(out);
+      const confirm = await this.askDockPrompt(
+        w,
+        `${this.matchPlayers[mate].f} offers`,
+        'Accept this trade?',
+        'ch',
+        [
+          ['Decline', 'decline'],
+          ['Accept', 'accept'],
+        ],
+        { cards: [giveCard] }
+      );
+      if (this.busy[w] || this.over) return;
+      if (confirm !== 'accept' || !this.hands[w].includes(offeredCard) || !this.hands[mate].includes(giveCard)) {
+        this.setPlayerMsg(w, 'No deal', 'Trade declined', 'ch');
+        await this.sleep(950, g);
+        return;
+      }
+
+      this.hands[w] = this.hands[w].filter((c) => c !== offeredCard).concat(giveCard);
+      this.hands[mate] = this.hands[mate].filter((c) => c !== giveCard).concat(offeredCard);
       this.host.sound(w, 'trophy');
-      this.dockByPlayer[w] = { kind: 'tradeResult', count: n, received: give };
+      this.dockByPlayer[w] = { kind: 'tradeResult', count: 1, received: [giveCard] };
       this.emit();
-      await this.sleep(1800, g);
+      await this.sleep(1300, g);
       return;
     }
 
     // Human teammate trade
-    if (!this.idleByPlayer[mate] || this.busy[mate]) {
+    if (this.busy[mate] || (this.pace === 'Live' && !this.idleByPlayer[mate])) {
       this.setPlayerMsg(w, 'Trade cancelled', `${this.matchPlayers[mate].f} is busy`, 'ch');
-      await this.sleep(1200, g);
+      await this.sleep(1000, g);
       return;
     }
 
-    const n = Math.min(offer.length, this.hands[mate].length);
-    if (n === 0) return;
-    const out = offer.slice(0, n);
-
-    // Pause mate's idle prompt while mate responds to trade
+    // Pause mate's idle prompt while mate inspects the offered card and responds
     this.busy[mate] = true;
     this.cancelPlayerPrompts(mate);
-    this.setPlayerMsg(w, 'Trade offered', `Waiting for ${this.matchPlayers[mate].f}…`, 'ch');
+    this.setPlayerMsg(w, 'Offer sent', `Waiting for ${this.matchPlayers[mate].f}…`, 'ch', { cards: out });
 
     try {
-      const resp = await this.askTradeRespondPrompt(mate, this.matchPlayers[w].f, n);
+      const resp = await this.askTradeRespondPrompt(mate, this.matchPlayers[w].f, out);
       if (this.busy[w] || this.over) return;
-      if (!resp.accept || resp.cards.length !== n) {
+      if (!resp.accept || resp.cards.length !== 1) {
         this.setPlayerMsg(w, 'No deal', `${this.matchPlayers[mate].f} declined`, 'ch');
-        await this.sleep(1200, g);
+        await this.sleep(1000, g);
         return;
       }
 
-      const give = resp.cards;
-      this.hands[w] = this.hands[w].filter((c) => !out.includes(c)).concat(give);
-      this.hands[mate] = this.hands[mate].filter((c) => !give.includes(c)).concat(out);
+      const giveCard = resp.cards[0];
+      if (!this.hands[mate].includes(giveCard) || !this.hands[w].includes(offeredCard)) {
+        this.setPlayerMsg(w, 'Trade cancelled', 'Cards are no longer available', 'ch');
+        await this.sleep(950, g);
+        return;
+      }
+
+      // Send Player 2's return card back to Player 1 to accept or decline
+      this.setPlayerMsg(mate, 'Offer sent', `Waiting for ${this.matchPlayers[w].f}…`, 'ch', { cards: [giveCard] });
+      const confirm = await this.askDockPrompt(
+        w,
+        `${this.matchPlayers[mate].f} offers`,
+        'Accept this trade?',
+        'ch',
+        [
+          ['Decline', 'decline'],
+          ['Accept', 'accept'],
+        ],
+        { cards: [giveCard] }
+      );
+      if (this.busy[w] || this.over) return;
+      if (confirm !== 'accept' || !this.hands[w].includes(offeredCard) || !this.hands[mate].includes(giveCard)) {
+        this.setPlayerMsg(w, 'No deal', 'You declined the trade', 'ch');
+        this.setPlayerMsg(mate, 'No deal', `${this.matchPlayers[w].f} declined`, 'ch');
+        await this.sleep(1000, g);
+        return;
+      }
+
+      this.hands[w] = this.hands[w].filter((c) => c !== offeredCard).concat(giveCard);
+      this.hands[mate] = this.hands[mate].filter((c) => c !== giveCard).concat(offeredCard);
 
       this.host.sound(w, 'trophy');
       this.host.sound(mate, 'trophy');
-      this.dockByPlayer[w] = { kind: 'tradeResult', count: n, received: give };
-      this.dockByPlayer[mate] = { kind: 'tradeResult', count: n, received: out };
+      this.dockByPlayer[w] = { kind: 'tradeResult', count: 1, received: [giveCard] };
+      this.dockByPlayer[mate] = { kind: 'tradeResult', count: 1, received: [offeredCard] };
       this.emit();
-      await this.sleep(1800, g);
+      await this.sleep(1300, g);
     } finally {
       this.busy[mate] = false;
     }
+  }
+
+  /** The Run card a player chose to play (or their first one), removed from their hand. */
+  private takeRunCard(w: string): Card | undefined {
+    const picked = this.runCardPickByPlayer[w];
+    this.runCardPickByPlayer[w] = undefined;
+    const card = (picked && this.hands[w]?.includes(picked) ? picked : undefined) ?? firstOfType(this.hands[w], 'run');
+    if (card) this.useCard(w, card);
+    return card;
   }
 
   private waitFree(w: string, g: number): Promise<void> {
@@ -1216,6 +1498,17 @@ export class MatchEngine {
       const check = () => {
         if (g !== this.gid) reject(new Error('stale'));
         else if (!this.busy[w] || this.over) resolve();
+        else setTimeout(check, 30);
+      };
+      check();
+    });
+  }
+
+  private waitConnected(w: string, g: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (g !== this.gid) reject(new Error('stale'));
+        else if (this.over || !this.matchPlayers[w]?.human || this.host.isConnected(w)) resolve();
         else setTimeout(check, 100);
       };
       check();
@@ -1225,11 +1518,16 @@ export class MatchEngine {
   private async runTurn(w: string, g: number) {
     this.turnPlayerId = w;
     if (this.matchPlayers[w].human) {
+      if (!this.host.isConnected(w)) {
+        for (const id of this.humanIds()) {
+          if (id !== w) this.host.toast(id, `${this.matchPlayers[w].f} is offline · turn skipped`);
+        }
+        return;
+      }
       let action = '';
       for (;;) {
         const hr = firstOfType(this.hands[w], 'run');
         const opts: [string, string][] = [['Flip coin', 'f']];
-        if (hr) opts.push(['Run card', 'r']);
         for (const id of this.humanIds()) {
           if (id !== w) this.dockByPlayer[id] = { kind: 'message', big: `${this.matchPlayers[w].f}’s turn`, sub: '' };
         }
@@ -1237,11 +1535,17 @@ export class MatchEngine {
         action = await this.askDockPrompt(
           w,
           'Your move',
-          hr ? 'Flip the coin, or play a Run card for 1–2 spaces' : 'Flip the coin',
+          hr ? 'Flip coin, or tap a green Run card in hand for 1–2 spaces' : 'Flip the coin',
           '',
           opts
         );
         this.idleByPlayer[w] = false;
+        if (action === 'offline') {
+          for (const id of this.humanIds()) {
+            if (id !== w) this.host.toast(id, `${this.matchPlayers[w].f} is offline · turn skipped`);
+          }
+          return;
+        }
         if (this.tradeReqByPlayer[w]) {
           this.tradeReqByPlayer[w] = false;
           await this.tradeFlow(w, g);
@@ -1250,16 +1554,12 @@ export class MatchEngine {
         if (action !== 'lock') break;
       }
 
-      if (action === 'r') {
-        const hr = firstOfType(this.hands[w], 'run');
-        if (hr) {
-          this.useCard(w, hr);
-          await this.moveFlow(w, 2, true, g);
-          return;
-        }
+      if (action === 'r' && this.takeRunCard(w)) {
+        await this.moveFlow(w, 2, true, g);
+        return;
       }
       const out = await this.spinCoin(w, g);
-      await this.sleep(450, g);
+      await this.sleep(260, g);
       if (out === 'RUN') await this.moveFlow(w, 1, false, g);
       else await this.cardFlow(w, g);
       return;
@@ -1269,7 +1569,7 @@ export class MatchEngine {
       this.dockByPlayer[id] = { kind: 'message', big: `${this.matchPlayers[w].f}’s turn`, sub: '' };
     }
     this.emit();
-    await this.sleep(800, g);
+    await this.sleep(600, g);
     await this.botAct(w, g);
   }
 
@@ -1302,25 +1602,27 @@ export class MatchEngine {
   private async humanLiveStep(g: number, w: string) {
     await this.waitFree(w, g);
     if (this.over || g !== this.gid) return;
-    const hr = firstOfType(this.hands[w], 'run');
+    if (!this.host.isConnected(w)) {
+      await this.waitConnected(w, g);
+      return;
+    }
     const opts: [string, string][] = [['Flip coin', 'f']];
-    if (hr) opts.push(['Run card', 'r']);
     this.idleByPlayer[w] = true;
     const a = await this.askDockPrompt(w, '', undefined, '', opts);
     this.idleByPlayer[w] = false;
+    if (a === 'offline') return;
     if (this.tradeReqByPlayer[w]) {
       this.tradeReqByPlayer[w] = false;
       await this.tradeFlow(w, g);
       return;
     }
     if (a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return;
-    if (a === 'r' && hr) {
-      this.useCard(w, hr);
-      await this.moveFlow(w, 2, true, g);
+    if (a === 'r') {
+      if (this.takeRunCard(w)) await this.moveFlow(w, 2, true, g);
     } else {
       const out = await this.spinCoin(w, g);
       if (this.busy[w] || this.over) return;
-      await this.sleep(350, g);
+      await this.sleep(200, g);
       if (this.busy[w] || this.over) return;
       if (out === 'RUN') await this.moveFlow(w, 1, false, g);
       else await this.cardFlow(w, g);
@@ -1329,11 +1631,9 @@ export class MatchEngine {
   }
 
   private async botLiveStep(g: number, w: string) {
-    const thr = this.order.some(
-      (e) => this.matchPlayers[e].team !== this.matchPlayers[w].team && this.trophies[e] >= 3
-    );
+    const thr = this.foeHasThreat(w);
     await this.sleep(
-      (1500 + Math.random() * 1800) *
+      (1350 + Math.random() * 1550) *
         (this.order.length > 2 ? 1.2 : 1) *
         (thr ? 0.6 : 1) *
         DIFFICULTY_CFG[this.dif].spd,
@@ -1342,7 +1642,7 @@ export class MatchEngine {
     if (this.over || g !== this.gid) return;
     if (this.busy[w]) {
       await this.waitFree(w, g);
-      await this.sleep(800, g);
+      await this.sleep(600, g);
       return;
     }
     await this.botAct(w, g);
@@ -1367,6 +1667,7 @@ export class MatchEngine {
     this.pickModeByPlayer = {};
     this.idleByPlayer = {};
     this.tradeReqByPlayer = {};
+    this.runCardPickByPlayer = {};
 
     const teamB = cfg.players.filter((s) => s.team === 'B');
     const teamT = cfg.players.filter((s) => s.team === 'T');
@@ -1413,11 +1714,10 @@ export class MatchEngine {
       this.trophies[s.id] = 0;
     }
 
-    this.split = teamB.length > 1 || teamT.length > 1;
-    const deck = shuffle(mkDeck());
-    this.piles = this.split
-      ? { B: { deck: deck.slice(0, 50), disc: [] }, T: { deck: deck.slice(50), disc: [] } }
-      : { A: { deck, disc: [] } };
+    const split = teamB.length > 1 || teamT.length > 1;
+    this.piles = new Piles(split, shuffle(mkDeck()), () => {
+      for (const id of this.humanIds()) this.host.toast(id, 'Halftime · discards reshuffled');
+    });
 
     for (const id of this.order) {
       while (this.hands[id].length < 5) {

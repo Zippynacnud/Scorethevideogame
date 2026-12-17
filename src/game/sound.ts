@@ -1,6 +1,7 @@
 class SoundFX {
   private ctx: AudioContext | null = null;
   on = true;
+  hapticOn = true;
 
   ac(): AudioContext | null {
     if (!this.ctx && typeof window !== 'undefined') {
@@ -79,13 +80,17 @@ class SoundFX {
   }
 
   vib(p: number | number[]) {
-    if (this.on && typeof navigator !== 'undefined' && navigator.vibrate) {
+    if (this.hapticOn && typeof navigator !== 'undefined' && navigator.vibrate) {
       try {
         navigator.vibrate(p);
       } catch {
         // ignore
       }
     }
+  }
+
+  tap() {
+    this.vib(12);
   }
 }
 

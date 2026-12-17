@@ -1,5 +1,4 @@
-import { DIFFICULTY_CFG } from './cards.ts';
-import type { Difficulty, HexTile, PlayerMeta, Team } from './types.ts';
+import type { HexTile, PlayerMeta, Team } from './types.ts';
 
 export const R = 36;
 export const DX = 57;
@@ -75,23 +74,6 @@ export function isOwnHalf(team: Team, tileKey: string): boolean {
   return team === 'B' ? t.y >= 6 : t.y <= 6;
 }
 
-export function pickRandom<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
-
-export function argmin<T>(arr: T[], fn: (x: T) => number): T {
-  let best = arr[0];
-  let bestVal = fn(best);
-  for (let i = 1; i < arr.length; i++) {
-    const v = fn(arr[i]);
-    if (v < bestVal) {
-      bestVal = v;
-      best = arr[i];
-    }
-  }
-  return best;
-}
-
 export function getLegalMoves(
   w: string,
   range: number,
@@ -114,7 +96,7 @@ export function getLegalMoves(
     if (t.goal === enemy && trophies[w] < 3) return false;
     const os = occ(k).filter((p) => p !== w);
     for (const o of os) {
-      if (players[o].team === team || busy[o]) return false;
+      if (players[o].team === team || busy[o] || players[o].connected === false) return false;
     }
     return true;
   };
@@ -138,58 +120,4 @@ export function getLegalMoves(
   });
 
   return out;
-}
-
-export function botChooseMove(
-  w: string,
-  legal: string[],
-  players: Record<string, PlayerMeta>,
-  order: string[],
-  pos: Record<string, string>,
-  trophies: Record<string, number>,
-  busy: Record<string, boolean>,
-  dif: Difficulty
-): string {
-  const d = DIFFICULTY_CFG[dif];
-  const T = players[w].team;
-  const eg = T === 'B' ? '3,0' : '3,12';
-  const og = T === 'B' ? '3,12' : '3,0';
-
-  const occ = (k: string) => order.filter((p) => pos[p] === k);
-  const foes = order.filter((q) => players[q].team !== T);
-  const thr = foes.filter((e) => trophies[e] >= 3 && !busy[e]);
-  const hits = legal.filter((k) => occ(k).some((p) => players[p].team !== T));
-
-  const chaseTargets = (targets: string[]) => {
-    const targetHits = hits.filter((k) => occ(k).some((p) => targets.includes(p)));
-    if (targetHits.length) return targetHits[0];
-    return argmin(legal, (k) => Math.min(...targets.map((e) => hexDist(k, pos[e]))) + 0.01 * hexDist(k, og));
-  };
-
-  // Both sides have 3 trophies:
-  // - If AI is on opponent's half -> focus on enemy goal regardless of where opponents are.
-  // - If AI is on own half (including y=6) and a 3-trophy opponent is on AI's own half -> play defensively & attack them.
-  // - Otherwise advance toward enemy goal.
-  if (trophies[w] >= 3) {
-    const aiOnOwnHalf = isOwnHalf(T, pos[w]);
-    const homeThreats = aiOnOwnHalf ? thr.filter((e) => isOwnHalf(T, pos[e])) : [];
-    if (homeThreats.length && Math.random() < d.thr) {
-      return chaseTargets(homeThreats);
-    }
-    if (legal.includes(eg)) return eg;
-    return argmin(legal, (k) => hexDist(k, eg) + (hits.includes(k) ? 0.5 : 0));
-  }
-
-  // AI has < 3 trophies, opponent has 3 trophies -> defend against the 3-trophy threat
-  if (thr.length && Math.random() < d.thr) {
-    return chaseTargets(thr);
-  }
-
-  // Otherwise hunt Challenges or advance toward foes
-  if (hits.length && Math.random() < d.hit) return pickRandom(hits);
-  const activeFoes = foes.filter((e) => !busy[e]);
-  if (activeFoes.length && Math.random() < d.near) {
-    return argmin(legal, (k) => Math.min(...activeFoes.map((e) => hexDist(k, pos[e]))));
-  }
-  return pickRandom(legal);
 }

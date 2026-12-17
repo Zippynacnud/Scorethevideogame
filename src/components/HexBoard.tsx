@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { DX, DY, R, TILE_COLORS, TILES, hexPoints, tileCenter } from '../game/board';
+import { fx } from '../game/sound';
 import type { PlayerMeta, Team } from '../game/types';
 
 interface HexBoardProps {
   order: string[];
   players: Record<string, PlayerMeta>;
   pos: Record<string, string>;
+  trophies?: Record<string, number>;
   legalMoves: string[];
   myTeam?: Team;
   onTileClick: (tileKey: string) => void;
@@ -21,37 +23,108 @@ function orientTileKey(k: string, mirror: boolean): string {
   return `${6 - Number(parts[0])},${12 - Number(parts[1])}`;
 }
 
-export const HexBoard: React.FC<HexBoardProps> = ({
+interface TileGeometry {
+  key: string;
+  points: string;
+  color: string;
+  center: [number, number];
+}
+
+/** Tile outlines never change; only the mirroring (which side you play from) does. Build each once. */
+const GEOMETRY: Record<'normal' | 'mirror', { tiles: TileGeometry[]; byKey: Map<string, TileGeometry> }> = (() => {
+  const build = (mirror: boolean) => {
+    const tiles = Object.entries(TILES).map(([key, t]): TileGeometry => {
+      const disp = TILES[orientTileKey(key, mirror)] || t;
+      const c = tileCenter(disp);
+      return { key, points: hexPoints(c[0] + 3, c[1] + 2, R - 2.5), color: TILE_COLORS[t.col], center: c };
+    });
+    return { tiles, byKey: new Map(tiles.map((g) => [g.key, g])) };
+  };
+  return { normal: build(false), mirror: build(true) };
+})();
+
+/** Short mark drawn on a token so players differ by more than color: a trailing number ("CPU 2" -> 2) or an initial. */
+function tokenMark(name: string): string {
+  const trimmed = name.trim();
+  const digits = trimmed.match(/(\d+)\s*$/);
+  return (digits ? digits[1] : trimmed.charAt(0) || '?').toUpperCase();
+}
+
+/** Black or white, whichever reads better on the given #rrggbb background. */
+function inkOn(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.6 ? '#1b1d26' : '#ffffff';
+}
+
+const HexBoardImpl: React.FC<HexBoardProps> = ({
   order,
   players,
   pos,
+  trophies = {},
   legalMoves,
   myTeam = 'B',
   onTileClick,
 }) => {
-  const mirror = myTeam === 'T';
-  const occ = (k: string) => order.filter((p) => pos[p] === k);
+  const geo = GEOMETRY[myTeam === 'T' ? 'mirror' : 'normal'];
+  const legal = useMemo(() => new Set(legalMoves), [legalMoves]);
+  const occupants = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const id of order) {
+      const k = pos[id];
+      const list = m.get(k);
+      if (list) list.push(id);
+      else m.set(k, [id]);
+    }
+    return m;
+  }, [order, pos]);
 
   return (
     <div className="boardwrap">
-      <svg id="board" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} xmlns="http://www.w3.org/2000/svg">
+      <svg id="board" role="group" aria-label="Game board" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="score-rainbow-ring" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#ff3b5c" />
+            <stop offset="20%" stopColor="#ff9f1c" />
+            <stop offset="40%" stopColor="#ffde59" />
+            <stop offset="60%" stopColor="#4ade80" />
+            <stop offset="80%" stopColor="#38b6ff" />
+            <stop offset="100%" stopColor="#a855f7" />
+          </linearGradient>
+        </defs>
         <g>
-          {Object.entries(TILES).map(([k, t]) => {
-            const dispTile = TILES[orientTileKey(k, mirror)] || t;
-            const p = tileCenter(dispTile);
-            const isOk = legalMoves.includes(k);
-            const isChallenge = isOk && occ(k).some((id) => players[id]?.team !== myTeam);
-            const cls = ['hex', isOk ? 'ok' : '', isChallenge ? 'ch' : ''].filter(Boolean).join(' ');
+          {geo.tiles.map((g) => {
+            const isOk = legal.has(g.key);
+            const foes = isOk ? (occupants.get(g.key) || []).filter((id) => players[id]?.team !== myTeam) : [];
+            const isChallenge = foes.length > 0;
+            const cls = isOk ? (isChallenge ? 'hex ok ch' : 'hex ok') : 'hex';
+            const choose = () => {
+              fx.tap();
+              onTileClick(g.key);
+            };
             return (
               <polygon
-                key={k}
-                points={hexPoints(p[0] + 3, p[1] + 2, R - 2.5)}
+                key={g.key}
+                points={g.points}
                 className={cls}
-                fill={TILE_COLORS[t.col]}
-                stroke={TILE_COLORS[t.col]}
-                onClick={() => {
-                  if (isOk) onTileClick(k);
-                }}
+                fill={g.color}
+                stroke={g.color}
+                onClick={isOk ? choose : undefined}
+                role={isOk ? 'button' : undefined}
+                tabIndex={isOk ? 0 : undefined}
+                aria-label={
+                  isOk ? (isChallenge ? `Challenge ${foes.map((id) => players[id]?.f).join(' and ')}` : 'Move here') : undefined
+                }
+                onKeyDown={
+                  isOk
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          choose();
+                        }
+                      }
+                    : undefined
+                }
               />
             );
           })}
@@ -59,19 +132,48 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         <g>
           {order.map((id) => {
             const k = pos[id];
-            const dispTile = TILES[orientTileKey(k, mirror)];
-            if (!dispTile || !players[id]) return null;
-            const p = tileCenter(dispTile);
-            const sh = occ(k);
+            const tile = geo.byKey.get(k);
+            const player = players[id];
+            if (!tile || !player) return null;
+            const p = tile.center;
+            const sh = occupants.get(k) || [id];
             const offset = sh.length > 1 ? sh.indexOf(id) * 22 - 11 * (sh.length - 1) : 0;
+            const isOffline = Boolean(player.human && player.connected === false);
+            const hasThree = !isOffline && (trophies[id] || 0) >= 3;
             return (
               <g
                 key={id}
-                className="pc"
+                className={`pc${isOffline ? ' offline' : ''}`}
                 style={{ transform: `translate(${p[0] + 3 + offset}px, ${p[1] + 2}px)` }}
               >
-                <circle r="17" fill="#fff" />
-                <circle r="11" fill={players[id].color} />
+                {hasThree && (
+                  <circle
+                    className="pc-rainbow"
+                    r="21"
+                    fill="none"
+                    stroke="url(#score-rainbow-ring)"
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                  />
+                )}
+                <circle
+                  r="17"
+                  fill={isOffline ? '#cfd4df' : '#fff'}
+                  stroke={isOffline ? '#7e8696' : 'none'}
+                  strokeWidth={isOffline ? 2 : 0}
+                  strokeDasharray={isOffline ? '4 3' : undefined}
+                />
+                <circle r="11" fill={isOffline ? '#848c9c' : player.color} />
+                <text
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fontSize="12"
+                  fontWeight="800"
+                  fill={inkOn(isOffline ? '#848c9c' : player.color)}
+                  pointerEvents="none"
+                >
+                  {tokenMark(player.f)}
+                </text>
               </g>
             );
           })}
@@ -80,3 +182,5 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     </div>
   );
 };
+
+export const HexBoard = React.memo(HexBoardImpl);

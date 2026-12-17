@@ -1,18 +1,21 @@
 import React from 'react';
-import { Bot, Check, Copy, Moon, Plus, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { Bot, Check, Copy, Moon, Plus, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 import type { RoomLobbyState } from '../game/mpTypes';
 import type { Difficulty, Pace, Team, ThemeMode } from '../game/types';
+import { ColorPicker } from './ColorPicker';
 
 interface MultiplayerLobbyProps {
   lobby: RoomLobbyState;
   myId: string;
   theme: ThemeMode;
   soundOn: boolean;
+  hapticOn: boolean;
   copied: boolean;
   errorMsg: string | null;
   onCopyLink: () => void;
   onSwitchTeam: (team: Team) => void;
+  onSetColor: (color: string) => void;
   onAddCpu: (team: Team) => void;
   onRemoveCpu: (cpuId: string) => void;
   onSetConfig: (cfg: { pace?: Pace; dif?: Difficulty }) => void;
@@ -20,6 +23,7 @@ interface MultiplayerLobbyProps {
   onLeave: () => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
+  onToggleHaptic: () => void;
 }
 
 export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
@@ -27,10 +31,12 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   myId,
   theme,
   soundOn,
+  hapticOn,
   copied,
   errorMsg,
   onCopyLink,
   onSwitchTeam,
+  onSetColor,
   onAddCpu,
   onRemoveCpu,
   onSetConfig,
@@ -38,17 +44,20 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onLeave,
   onToggleTheme,
   onToggleSound,
+  onToggleHaptic,
 }) => {
   const isHost = lobby.hostId === myId;
   const me = lobby.players.find((p) => p.id === myId);
   const myTeam = me?.team || 'B';
+  const myColor = me?.color || '#38b6ff';
+  const takenByHumans = lobby.players.filter((p) => p.id !== myId && p.human).map((p) => p.color);
   const totalPlayers = lobby.players.length;
   const teamB = lobby.players.filter((p) => p.team === 'B');
   const teamT = lobby.players.filter((p) => p.team === 'T');
   const canStart = teamB.length >= 1 && teamT.length >= 1;
   const hasCpus = lobby.players.some((p) => !p.human);
 
-  const renderTeamCard = (team: Team, title: string, accent: string) => {
+  const renderTeamCard = (team: Team, title: string) => {
     const members = team === 'B' ? teamB : teamT;
     const isMyTeam = myTeam === team;
     const canJoinTeam = !isMyTeam && (members.length < 2 || members.some((m) => !m.human));
@@ -61,11 +70,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span
-              className="inline-block w-3 h-3 rounded-full"
-              style={{ background: accent }}
-              aria-hidden="true"
-            />
             <span className="font-extrabold text-sm uppercase tracking-wider" style={{ color: 'var(--ink)' }}>
               {title}
             </span>
@@ -158,10 +162,10 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   return (
-    <div className="app-shell justify-between py-4">
+    <div className="app-shell lobby-shell justify-between py-4">
       <header className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <img src={LOGO_SRC} alt="Score" style={{ height: 28, width: 28 }} referrerPolicy="no-referrer" />
+          <img src={LOGO_SRC} alt="Score" className="brand-logo" />
           <span className="font-extrabold text-xl tracking-tight" style={{ color: 'var(--ink)' }}>
             Room {lobby.code}
           </span>
@@ -189,6 +193,17 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           <button
             type="button"
             className="pill"
+            data-no-tap-haptic="1"
+            onClick={onToggleHaptic}
+            aria-label={hapticOn ? 'Turn off haptic feedback' : 'Turn on haptic feedback'}
+            title={hapticOn ? 'Haptics On' : 'Haptics Off'}
+            style={{ padding: '4px 9px' }}
+          >
+            {hapticOn ? <Vibrate size={15} /> : <VibrateOff size={15} />}
+          </button>
+          <button
+            type="button"
+            className="pill"
             onClick={onToggleSound}
             aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
             style={{ padding: '4px 9px' }}
@@ -198,16 +213,25 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col justify-center gap-2.5 min-h-0 overflow-auto py-2">
-        {renderTeamCard('B', 'Team Blue', '#38b6ff')}
-        {renderTeamCard('T', 'Team Pink', '#ff6fb1')}
+      <main className="lobby-main flex-1 flex flex-col gap-2.5 min-h-0 overflow-auto py-2">
+        <div className="lobby-teams mt-auto flex flex-col gap-2.5">
+          {renderTeamCard('B', 'Team 1')}
+          {renderTeamCard('T', 'Team 2')}
+        </div>
 
         <div
-          className="rounded-2xl p-3 flex flex-col gap-2"
+          className="lobby-config mb-auto rounded-2xl p-3 flex flex-col gap-2"
           style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
         >
           <div>
             <span className="sheet-label" style={{ marginTop: 0 }}>
+              Your color
+            </span>
+            <ColorPicker value={myColor} onChange={onSetColor} takenColors={takenByHumans} compact />
+          </div>
+
+          <div>
+            <span className="sheet-label" style={{ marginTop: 2 }}>
               Pace
             </span>
             <div className="seg">
@@ -256,12 +280,12 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         </div>
       </main>
 
-      <div className="flex flex-col gap-2">
+      <div className="lobby-actions flex flex-col gap-2">
         {isHost ? (
           <button
             type="button"
             className="flip w-full"
-            style={{ minHeight: 54, fontSize: 20 }}
+            style={{ minHeight: 50, fontSize: 19 }}
             disabled={!canStart}
             onClick={onStart}
           >
@@ -269,7 +293,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           </button>
         ) : (
           <div
-            className="rounded-2xl py-3 text-center text-sm font-extrabold uppercase tracking-wider"
+            className="lobby-wait rounded-2xl py-3 px-4 text-center text-sm font-extrabold uppercase tracking-wider"
             style={{ background: 'var(--panel)', border: '2px solid var(--line)', color: 'var(--ink2)' }}
           >
             Waiting for host to start…

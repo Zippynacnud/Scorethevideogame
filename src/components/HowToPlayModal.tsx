@@ -17,7 +17,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="box">
+      <div className="box sheet-wide guide-box">
         <div className="flex items-center justify-between mb-2">
           <h2>How to Play</h2>
           <span className="flex items-center gap-1" aria-hidden="true">
@@ -27,7 +27,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
           </span>
         </div>
 
-        <div className="flex flex-col gap-3.5 text-sm font-bold" style={{ color: 'var(--ink)' }}>
+        <div className="guide-grid flex flex-col gap-3.5 text-sm font-bold" style={{ color: 'var(--ink)' }}>
           <section>
             <div className="sheet-label" style={{ marginTop: 4 }}>
               1. Collect 3 Trophies &amp; Score
@@ -46,7 +46,8 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
               <PlayingCard card={{ id: -1, t: 'run', r: 0 }} size="sm" />
               <p className="m-0 leading-snug" style={{ color: 'var(--ink2)' }}>
                 <strong>Flip coin:</strong> <strong>RUN</strong> moves 1 hex · <strong>CARD</strong> draws 1 card and
-                you discard 1. Or play a green <strong>Run card</strong> to move 1–2 hexes and refill your hand to 5.
+                you discard 1. Tap a green <strong>Run card</strong> in your hand between moves to move 1–2 hexes and
+                refill your hand to 5.
               </p>
             </div>
           </section>
@@ -87,7 +88,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
           </section>
         </div>
 
-        <div className="row-btns" style={{ marginTop: 18 }}>
+        <div className="row-btns guide-actions" style={{ marginTop: 18 }}>
           <button type="button" className="flip" onClick={onClose}>
             Got it
           </button>

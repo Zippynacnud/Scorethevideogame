@@ -1,15 +1,28 @@
-import { useEffect, useState } from 'react';
-import { HowToPlayModal } from './components/HowToPlayModal';
-import { MultiplayerGame } from './components/MultiplayerGame';
-import { MultiplayerLobby } from './components/MultiplayerLobby';
-import { SettingsModal } from './components/SettingsModal';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { StartMenu } from './components/StartMenu';
 import { fx } from './game/sound';
 import type { Difficulty, GameFormat, Pace, ThemeMode } from './game/types';
 import { useMultiplayerClient } from './hooks/useMultiplayerClient';
 import { useSoloMatch } from './hooks/useSoloMatch';
 import { useToast } from './hooks/useToast';
-import { ROLL_MS, getInitialRoomCode, getInitialTheme, type Screen } from './lib/ui';
+import {
+  ROLL_MS,
+  getInitialColor,
+  getInitialHaptic,
+  getInitialRoomCode,
+  getInitialTheme,
+  type Screen,
+} from './lib/ui';
+
+// Only the start menu is needed for first paint; the rest loads on demand (and is prefetched once idle).
+const loadGameScreen = () => import('./components/GameScreen');
+const loadLobby = () => import('./components/MultiplayerLobby');
+const loadHowTo = () => import('./components/HowToPlayModal');
+const loadSettings = () => import('./components/SettingsModal');
+const GameScreen = lazy(() => loadGameScreen().then((m) => ({ default: m.GameScreen })));
+const MultiplayerLobby = lazy(() => loadLobby().then((m) => ({ default: m.MultiplayerLobby })));
+const HowToPlayModal = lazy(() => loadHowTo().then((m) => ({ default: m.HowToPlayModal })));
+const SettingsModal = lazy(() => loadSettings().then((m) => ({ default: m.SettingsModal })));
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('menu');
@@ -17,7 +30,9 @@ export default function App() {
   const [fmt, setFmt] = useState<GameFormat>('1v1');
   const [pace, setPace] = useState<Pace>('Live');
   const [dif, setDif] = useState<Difficulty>('med');
+  const [playerColor, setPlayerColor] = useState<string>(getInitialColor);
   const [soundOn, setSoundOn] = useState(true);
+  const [hapticOn, setHapticOn] = useState<boolean>(getInitialHaptic);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [initialRoomCode] = useState(getInitialRoomCode);
@@ -30,6 +45,7 @@ export default function App() {
   const solo = useSoloMatch({
     showToast,
     dif,
+    playerColor,
     onExit: () => setScreen('menu'),
     onStarted: (nextFmt, nextLive) => {
       setFmt(nextFmt);
@@ -53,8 +69,39 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('score-color', playerColor);
+    } catch {
+      // ignore
+    }
+  }, [playerColor]);
+
+  useEffect(() => {
     fx.on = soundOn;
   }, [soundOn]);
+
+  useEffect(() => {
+    fx.hapticOn = hapticOn;
+    try {
+      localStorage.setItem('score-haptic', hapticOn ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
+  }, [hapticOn]);
+
+  // Global tap haptic on all enabled button clicks (unless suppressed via data-no-tap-haptic)
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest('button');
+      if (!btn) return;
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+      if (btn.dataset.noTapHaptic === '1') return;
+      fx.tap();
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, []);
 
   // Unlock Web Audio on first user interaction
   useEffect(() => {
@@ -63,6 +110,22 @@ export default function App() {
     };
     document.addEventListener('pointerdown', unlock, { once: true });
     return () => document.removeEventListener('pointerdown', unlock);
+  }, []);
+
+  // Warm the lazy chunks once the menu is idle so starting a game doesn't wait on the network.
+  useEffect(() => {
+    const warm = () => {
+      void loadGameScreen();
+      void loadHowTo();
+      void loadSettings();
+      void loadLobby();
+    };
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(warm, { timeout: 3000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(warm, 1200);
+    return () => window.clearTimeout(id);
   }, []);
 
   // Pause the single-player match while Settings / How to Play is open
@@ -76,6 +139,12 @@ export default function App() {
     setSoundOn((prev) => !prev);
     fx.ac();
   };
+  const setHaptic = (next: boolean) => {
+    fx.hapticOn = next;
+    setHapticOn(next);
+    if (next) fx.tap();
+  };
+  const toggleHaptic = () => setHaptic(!hapticOn);
 
   const handleReturnToMenu = () => {
     solo.stop();
@@ -86,104 +155,138 @@ export default function App() {
 
   return (
     <>
-      {screen === 'menu' ? (
-        <StartMenu
-          fmt={fmt}
-          pace={pace}
-          dif={dif}
-          theme={theme}
-          soundOn={soundOn}
-          initialRoomCode={initialRoomCode}
-          mpConnecting={mp.connecting}
-          mpError={mp.error}
-          onChangeFmt={setFmt}
-          onChangePace={setPace}
-          onChangeDif={setDif}
-          onToggleTheme={toggleTheme}
-          onToggleSound={toggleSound}
-          onPlay={() => solo.start(fmt, pace === 'Live')}
-          onHowToPlay={() => setGuideOpen(true)}
-          onCreateRoom={(name) => {
-            fx.ac();
-            mp.createRoom(name);
-          }}
-          onJoinRoom={(code, name) => {
-            fx.ac();
-            mp.joinRoom(code, name);
-          }}
-        />
-      ) : screen === 'mpLobby' && mp.lobby ? (
-        <MultiplayerLobby
-          lobby={mp.lobby}
-          myId={mp.myId}
-          theme={theme}
-          soundOn={soundOn}
-          copied={mp.copied}
-          errorMsg={mp.error}
-          onCopyLink={mp.copyInvite}
-          onSwitchTeam={(team) => mp.send({ type: 'lobby:switchTeam', team })}
-          onAddCpu={(team) => mp.send({ type: 'lobby:addCpu', team })}
-          onRemoveCpu={(cpuId) => mp.send({ type: 'lobby:removeCpu', cpuId })}
-          onSetConfig={(cfg) => mp.send({ type: 'lobby:setConfig', ...cfg })}
-          onStart={() => mp.send({ type: 'lobby:start' })}
-          onLeave={mp.leaveRoom}
-          onToggleTheme={toggleTheme}
-          onToggleSound={toggleSound}
-        />
-      ) : screen === 'mpPlaying' && mp.match && mp.self ? (
-        <MultiplayerGame
-          match={mp.match}
-          self={mp.self}
-          rollMs={ROLL_MS}
-          theme={theme}
-          soundOn={soundOn}
-          chipFlash={mp.chipFlash}
-          onSend={mp.send}
-          onOpenGuide={() => setGuideOpen(true)}
-          onToggleTheme={toggleTheme}
-          onToggleSound={toggleSound}
-          onLeaveRoom={mp.leaveRoom}
-        />
-      ) : screen === 'playing' && solo.match && solo.self ? (
-        <MultiplayerGame
-          key={gameKey}
-          solo
-          match={solo.match}
-          self={solo.self}
-          rollMs={ROLL_MS}
-          theme={theme}
-          soundOn={soundOn}
-          chipFlash={solo.chipFlash}
-          onSend={solo.send}
-          onOpenGuide={() => setGuideOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onToggleTheme={toggleTheme}
-          onToggleSound={toggleSound}
-          onLeaveRoom={handleReturnToMenu}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        {screen === 'menu' ? (
+          <StartMenu
+            fmt={fmt}
+            pace={pace}
+            dif={dif}
+            playerColor={playerColor}
+            theme={theme}
+            soundOn={soundOn}
+            hapticOn={hapticOn}
+            initialRoomCode={initialRoomCode}
+            mpConnecting={mp.connecting}
+            mpError={mp.error}
+            savedSession={mp.savedSession}
+            onChangeFmt={setFmt}
+            onChangePace={setPace}
+            onChangeDif={setDif}
+            onChangeColor={setPlayerColor}
+            onToggleTheme={toggleTheme}
+            onToggleSound={toggleSound}
+            onToggleHaptic={toggleHaptic}
+            onPlay={() => solo.start(fmt, pace === 'Live')}
+            onHowToPlay={() => setGuideOpen(true)}
+            onCreateRoom={(name) => {
+              fx.ac();
+              mp.createRoom(name, playerColor);
+            }}
+            onJoinRoom={(code, name) => {
+              fx.ac();
+              mp.joinRoom(code, name, playerColor);
+            }}
+            onRejoinSession={() => {
+              fx.ac();
+              mp.rejoinSavedSession();
+            }}
+            onDismissSavedSession={mp.dismissSavedSession}
+          />
+        ) : screen === 'mpLobby' && mp.lobby ? (
+          <MultiplayerLobby
+            lobby={mp.lobby}
+            myId={mp.myId}
+            theme={theme}
+            soundOn={soundOn}
+            hapticOn={hapticOn}
+            copied={mp.copied}
+            errorMsg={mp.error}
+            onCopyLink={mp.copyInvite}
+            onSwitchTeam={(team) => mp.send({ type: 'lobby:switchTeam', team })}
+            onSetColor={(color) => {
+              setPlayerColor(color);
+              mp.send({ type: 'lobby:setColor', color });
+            }}
+            onAddCpu={(team) => mp.send({ type: 'lobby:addCpu', team })}
+            onRemoveCpu={(cpuId) => mp.send({ type: 'lobby:removeCpu', cpuId })}
+            onSetConfig={(cfg) => mp.send({ type: 'lobby:setConfig', ...cfg })}
+            onStart={() => mp.send({ type: 'lobby:start' })}
+            onLeave={mp.leaveRoom}
+            onToggleTheme={toggleTheme}
+            onToggleSound={toggleSound}
+            onToggleHaptic={toggleHaptic}
+          />
+        ) : screen === 'mpPlaying' && mp.match && mp.self ? (
+          <GameScreen
+            match={mp.match}
+            self={mp.self}
+            rollMs={ROLL_MS}
+            theme={theme}
+            soundOn={soundOn}
+            hapticOn={hapticOn}
+            chipFlash={mp.chipFlash}
+            onSend={mp.send}
+            onOpenGuide={() => setGuideOpen(true)}
+            onToggleTheme={toggleTheme}
+            onToggleSound={toggleSound}
+            onToggleHaptic={toggleHaptic}
+            onLeaveRoom={mp.leaveRoom}
+          />
+        ) : screen === 'playing' && solo.match && solo.self ? (
+          <GameScreen
+            key={gameKey}
+            solo
+            paused={settingsOpen || guideOpen}
+            match={solo.match}
+            self={solo.self}
+            rollMs={ROLL_MS}
+            theme={theme}
+            soundOn={soundOn}
+            hapticOn={hapticOn}
+            chipFlash={solo.chipFlash}
+            onSend={solo.send}
+            onOpenGuide={() => setGuideOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onToggleTheme={toggleTheme}
+            onToggleSound={toggleSound}
+            onToggleHaptic={toggleHaptic}
+            onLeaveRoom={handleReturnToMenu}
+          />
+        ) : null}
 
-      <HowToPlayModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+      </Suspense>
 
-      <SettingsModal
-        open={settingsOpen}
-        fmt={fmt}
-        pace={pace}
-        dif={dif}
-        theme={theme}
-        soundOn={soundOn}
-        onChangeDif={setDif}
-        onChangeTheme={setTheme}
-        onChangeSound={(on) => {
-          setSoundOn(on);
-          fx.ac();
-        }}
-        onClose={() => setSettingsOpen(false)}
-        onNewGame={(newFmt, newPace) => solo.start(newFmt, newPace === 'Live')}
-        onMainMenu={handleReturnToMenu}
-      />
+      <Suspense fallback={null}>
+        {guideOpen && <HowToPlayModal open onClose={() => setGuideOpen(false)} />}
+      </Suspense>
 
-      <div id="toast" className={toastMsg ? 'show' : ''}>
+      <Suspense fallback={null}>
+        {settingsOpen && (
+          <SettingsModal
+            open
+            fmt={fmt}
+            pace={pace}
+            dif={dif}
+            playerColor={playerColor}
+            theme={theme}
+            soundOn={soundOn}
+            hapticOn={hapticOn}
+            onChangeDif={setDif}
+            onChangeColor={setPlayerColor}
+            onChangeTheme={setTheme}
+            onChangeSound={(on) => {
+              setSoundOn(on);
+              fx.ac();
+            }}
+            onChangeHaptic={setHaptic}
+            onClose={() => setSettingsOpen(false)}
+            onNewGame={(newFmt, newPace) => solo.start(newFmt, newPace === 'Live')}
+            onMainMenu={handleReturnToMenu}
+          />
+        )}
+      </Suspense>
+
+      <div id="toast" className={toastMsg ? 'show' : ''} role="status" aria-live="polite">
         {toastMsg || ''}
       </div>
     </>

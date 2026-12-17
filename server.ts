@@ -1,3 +1,4 @@
+import compression from 'compression';
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
@@ -15,6 +16,19 @@ const HEARTBEAT_MS = 30_000;
 process.on('uncaughtException', (err) => console.error('Uncaught exception:', err));
 process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err));
 
+/** Best-effort client address, used only for abuse limits. */
+function clientIp(req: http.IncomingMessage): string {
+  if (process.env.TRUST_PROXY) {
+    const fwd = req.headers['x-forwarded-for'];
+    const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+// Vite fingerprints everything it emits under /assets/ (name-HASH.ext), so those never change.
+const HASHED_ASSET = /\/assets\/.+-[\w-]{8,}\.(?:js|css|woff2?|png|jpe?g|webp|svg)$/;
+
 async function startServer() {
   const app = express();
   const server = http.createServer(app);
@@ -22,17 +36,20 @@ async function startServer() {
   const roomManager = new RoomManager();
 
   app.disable('x-powered-by');
+  // Behind a reverse proxy (Render, Fly, nginx...) set TRUST_PROXY=1 so client IPs come from X-Forwarded-For.
+  if (process.env.TRUST_PROXY) app.set('trust proxy', 1);
+  app.use(compression());
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
   // Heartbeat: drop dead sockets so proxies/idle timeouts don't leave ghost players.
   const alive = new WeakSet<WebSocket>();
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     ws.on('error', (err) => console.error('WebSocket error:', err));
-    roomManager.handleConnection(ws);
+    roomManager.handleConnection(ws, clientIp(req));
   });
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
@@ -48,10 +65,22 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    // Plain middleware fallback works on both Express 4 and 5 (unlike '/{*splat}' or '*').
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const p = filePath.replace(/\\/g, '/');
+          if (HASHED_ASSET.test(p)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          else if (/\/(?:index\.html|sw\.js|manifest\.webmanifest)$/.test(p)) res.setHeader('Cache-Control', 'no-cache');
+          else res.setHeader('Cache-Control', 'public, max-age=86400');
+        },
+      })
+    );
+    // SPA fallback for page navigations only: a missing /assets/x.js must 404, not return HTML.
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (path.extname(req.path)) return next();
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

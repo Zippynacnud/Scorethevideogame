@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface TrophyRowProps {
   count: number;
@@ -37,7 +37,7 @@ export const TrophyIcon: React.FC<{ earned: boolean; size?: number }> = ({ earne
   </svg>
 );
 
-const FLIP_MS = 1000;
+const FLIP_MS = 850;
 
 export const TrophyRow: React.FC<TrophyRowProps> = ({ count }) => {
   // Derive the "just earned" slot during render (not in an effect) so the very first painted

@@ -21,6 +21,7 @@ export interface PlayerMeta {
   n: string;
   f: string;
   color: string;
+  connected?: boolean;
 }
 
 export interface Pile {
@@ -36,7 +37,19 @@ export interface HexTile {
 }
 
 export type DockView =
-  | { kind: 'message'; big: string; sub?: string; tone?: '' | 'run' | 'card' | 'ch'; buttons?: { label: string; value: string; alt?: boolean; disabled?: boolean }[]; onPick?: (value: string) => void }
+  | {
+      kind: 'message';
+      big: string;
+      sub?: string;
+      subDelayMs?: number;
+      subKey?: string;
+      cards?: Card[];
+      tone?: '' | 'run' | 'card' | 'ch' | 'atk' | 'def' | 'yel';
+      timerMs?: number;
+      timerKey?: string;
+      buttons?: { label: string; value: string; alt?: boolean; disabled?: boolean }[];
+      onPick?: (value: string) => void;
+    }
   | { kind: 'coin'; outcome: CoinOutcome; spinKey: number }
   | { kind: 'countdown'; count: number }
   | { kind: 'reveal'; title: string; oppName: string; oppCards: Card[]; oppTotal: number; myCards: Card[]; myTotal: number }

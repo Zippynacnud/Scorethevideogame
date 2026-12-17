@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
+import { isValidPlayerColor, pickTeamColor } from '../src/game/colors.ts';
 import { MatchEngine } from '../src/game/match/MatchEngine.ts';
 import type {
   ClientMessage,
@@ -10,11 +11,10 @@ import type {
 import type { Difficulty, Pace, Team } from '../src/game/types.ts';
 import { parseClientMessage } from './validate.ts';
 
+/** How long a player who dropped mid-match keeps their seat before a CPU takes over. */
+const DEFAULT_RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS) || 90_000;
+
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const TEAM_COLORS: Record<Team, [string, string]> = {
-  B: ['#38b6ff', '#8e5cf0'],
-  T: ['#555555', '#ff6fb1'],
-};
 
 function sanitizeName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Player';
@@ -58,39 +58,66 @@ export class GameRoom {
   private emptyRoomTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly engine: MatchEngine;
+  private readonly reconnectGraceMs: number;
 
-  constructor(code: string, hostName: string, hostWs: WebSocket, cleanupCb: (code: string) => void) {
+  constructor(
+    code: string,
+    hostName: string,
+    hostWs: WebSocket,
+    cleanupCb: (code: string) => void,
+    hostColor?: string,
+    reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS
+  ) {
     this.code = code;
+    this.reconnectGraceMs = reconnectGraceMs;
     this.cleanupCb = cleanupCb;
     this.engine = new MatchEngine(
       {
-      isConnected: (id) => this.slots.find((s) => s.id === id)?.connected ?? true,
-      stateChanged: () => this.broadcastMatchState(),
-      meta: () => ({ code: this.code, hostId: this.hostId }),
-      sound: (id, sound) => this.sendToPlayer(id, { type: 'game:sound', sound }),
-      toast: (id, message) => this.sendToPlayer(id, { type: 'game:toast', message }),
-      chipFlash: (id, f) => this.sendToPlayer(id, { type: 'game:chipFlash', ...f }),
-      confetti: (id) => this.sendToPlayer(id, { type: 'game:confetti' }),
+        isConnected: (id) => this.slots.find((s) => s.id === id)?.connected ?? true,
+        stateChanged: () => this.broadcastMatchState(),
+        meta: () => ({ code: this.code, hostId: this.hostId }),
+        sound: (id, sound) => this.sendToPlayer(id, { type: 'game:sound', sound }),
+        toast: (id, message) => this.sendToPlayer(id, { type: 'game:toast', message }),
+        chipFlash: (id, f) => this.sendToPlayer(id, { type: 'game:chipFlash', ...f }),
+        confetti: (id) => this.sendToPlayer(id, { type: 'game:confetti' }),
       },
       // SCORE_TIME_SCALE speeds up pacing for automated tests only
       { timeScale: Number(process.env.SCORE_TIME_SCALE) || 1 }
     );
-    const host = this.createHumanSlot(hostName, 'B', hostWs);
+    const host = this.createHumanSlot(hostName, 'B', hostWs, hostColor);
     this.hostId = host.id;
     this.recomputeColors();
   }
 
-  private createHumanSlot(name: string, team: Team, ws: WebSocket): RoomSlot {
+  private pickColorForTeam(team: Team, excludeSlotId?: string): string {
+    const used = this.slots.filter((s) => s.id !== excludeSlotId).map((s) => s.color);
+    return pickTeamColor(team, used);
+  }
+
+  private createHumanSlot(name: string, team: Team, ws: WebSocket, preferredColor?: string): RoomSlot {
     this.humanSeq += 1;
+    const id = `h${this.humanSeq}`;
+    let color = this.pickColorForTeam(team);
+    if (isValidPlayerColor(preferredColor)) {
+      const takenByHuman = this.slots.some((s) => s.human && s.color === preferredColor);
+      if (!takenByHuman) {
+        const cpu = this.slots.find((s) => !s.human && s.color === preferredColor);
+        color = preferredColor;
+        if (cpu) {
+          const used = this.slots.filter((s) => s.id !== cpu.id).map((s) => s.color).concat(color);
+          cpu.color = pickTeamColor(cpu.team, used);
+        }
+      }
+    }
     const slot: RoomSlot = {
-      id: `h${this.humanSeq}`,
+      id,
       name: sanitizeName(name),
       team,
       human: true,
       token: crypto.randomBytes(16).toString('hex'),
       ws,
       connected: true,
-      color: TEAM_COLORS[team][0],
+      color,
       disconnectTimer: null,
     };
     this.slots.push(slot);
@@ -107,7 +134,7 @@ export class GameRoom {
       token: '',
       ws: null,
       connected: true,
-      color: TEAM_COLORS[team][0],
+      color: this.pickColorForTeam(team),
       disconnectTimer: null,
     };
     this.slots.push(slot);
@@ -115,11 +142,25 @@ export class GameRoom {
   }
 
   private recomputeColors() {
-    const counts: Record<Team, number> = { B: 0, T: 0 };
+    const used = new Set<string>();
+    // Preserve human choices first, then resolve any duplicates cleanly
     for (const s of this.slots) {
-      const idx = Math.min(1, counts[s.team]);
-      s.color = TEAM_COLORS[s.team][idx];
-      counts[s.team] += 1;
+      if (!s.human) continue;
+      if (isValidPlayerColor(s.color) && !used.has(s.color)) {
+        used.add(s.color);
+      } else {
+        s.color = pickTeamColor(s.team, used);
+        used.add(s.color);
+      }
+    }
+    for (const s of this.slots) {
+      if (s.human) continue;
+      if (isValidPlayerColor(s.color) && !used.has(s.color)) {
+        used.add(s.color);
+      } else {
+        s.color = pickTeamColor(s.team, used);
+        used.add(s.color);
+      }
     }
   }
 
@@ -175,10 +216,15 @@ export class GameRoom {
 
   private broadcastMatchState() {
     if (!this.started) return;
-    const match = this.engine.publicState();
+    // The public half is identical for everyone: serialize it once and splice it into each player's message.
+    const matchJson = JSON.stringify(this.engine.publicState());
     for (const s of this.slots) {
-      if (!s.human || !s.connected) continue;
-      this.send(s.ws, { type: 'game:state', match, self: this.engine.privateState(s.id) });
+      if (!s.human || !s.connected || !s.ws || s.ws.readyState !== 1) continue;
+      try {
+        s.ws.send(`{"type":"game:state","match":${matchJson},"self":${JSON.stringify(this.engine.privateState(s.id))}}`);
+      } catch {
+        // ignore closed socket
+      }
     }
   }
 
@@ -194,50 +240,62 @@ export class GameRoom {
     });
   }
 
-  joinPlayer(ws: WebSocket, name: string, token?: string): { ok: true; playerId: string } | { ok: false; error: string } {
+  joinPlayer(
+    ws: WebSocket,
+    name: string,
+    token?: string,
+    preferredColor?: string
+  ): { ok: true; playerId: string } | { ok: false; error: string } {
     if (this.emptyRoomTimer) {
       clearTimeout(this.emptyRoomTimer);
       this.emptyRoomTimer = null;
     }
 
-    // Reconnect existing player by token
-    if (token) {
-      const existing = this.slots.find((s) => s.human && s.token === token);
-      if (existing) {
-        if (existing.disconnectTimer) {
-          clearTimeout(existing.disconnectTimer);
-          existing.disconnectTimer = null;
+    // Reconnect existing player by token, or by matching a disconnected human seat in an active match
+    const reconnectSlot = (existing: RoomSlot) => {
+      if (existing.disconnectTimer) {
+        clearTimeout(existing.disconnectTimer);
+        existing.disconnectTimer = null;
+      }
+      const oldWs = existing.ws;
+      existing.ws = ws;
+      existing.connected = true;
+      if (oldWs && oldWs !== ws) {
+        try {
+          oldWs.close();
+        } catch {
+          // ignore
         }
-        const oldWs = existing.ws;
-        existing.ws = ws;
-        existing.connected = true;
-        if (oldWs && oldWs !== ws) {
-          try {
-            oldWs.close();
-          } catch {
-            // ignore
+      }
+      this.engine.playerReconnected(existing.id);
+      this.send(ws, {
+        type: 'room:joined',
+        code: this.code,
+        playerId: existing.id,
+        token: existing.token,
+        lobby: this.getLobbyState(),
+      });
+      if (this.started) {
+        this.broadcastMatchState();
+        for (const s of this.slots) {
+          if (s.human && s.connected && s.id !== existing.id) {
+            this.sendToPlayer(s.id, { type: 'game:toast', message: `${existing.name} rejoined` });
           }
         }
-        this.engine.playerReconnected(existing.id);
-        this.send(ws, {
-          type: 'room:joined',
-          code: this.code,
-          playerId: existing.id,
-          token: existing.token,
-          lobby: this.getLobbyState(),
-        });
-        if (this.started) {
-          this.broadcastMatchState();
-        } else {
-          this.broadcastLobby();
-        }
-        return { ok: true, playerId: existing.id };
+      } else {
+        this.broadcastLobby();
       }
+      return { ok: true as const, playerId: existing.id };
+    };
+
+    if (token) {
+      const existing = this.slots.find((s) => s.human && s.token === token);
+      if (existing) return reconnectSlot(existing);
     }
 
-    if (this.started) {
-      return { ok: false, error: 'Match already in progress' };
-    }
+    // A match in progress only admits the original player (matched by token above).
+    // Matching by display name would let anyone take over an offline player's seat.
+    if (this.started) return { ok: false, error: 'Match already in progress' };
 
     const humans = this.slots.filter((s) => s.human);
     if (humans.length >= 4) {
@@ -257,7 +315,7 @@ export class GameRoom {
       }
     }
 
-    const joined = this.createHumanSlot(name, targetTeam, ws);
+    const joined = this.createHumanSlot(name, targetTeam, ws, preferredColor);
     this.recomputeColors();
     this.send(ws, {
       type: 'room:joined',
@@ -279,18 +337,35 @@ export class GameRoom {
     slot.ws = null;
 
     if (!this.started) {
-      // Short grace period in lobby so page hiccups can reconnect; otherwise remove
+      // Grace period in lobby so page hiccups can reconnect; otherwise remove
       slot.disconnectTimer = setTimeout(() => {
         this.removeHuman(playerId);
-      }, 6000);
+      }, 15000);
       this.broadcastLobby();
       this.scheduleEmptyCleanupIfNeeded();
       return;
     }
 
-    // In active match: schedule prompt fallback so match never hangs
+    // In active match: mark unavailable, resolve pending prompts quickly, and keep seat open for rejoin
+    for (const s of this.slots) {
+      if (s.human && s.connected && s.id !== playerId) {
+        this.sendToPlayer(s.id, { type: 'game:toast', message: `${slot.name} disconnected` });
+      }
+    }
     this.engine.playerDisconnected(playerId);
     this.broadcastMatchState();
+
+    // Hold the seat for a while, then hand it to a CPU. Without this, a player who never comes back
+    // leaves everyone else waiting on a seat nobody can challenge or move.
+    if (slot.disconnectTimer) clearTimeout(slot.disconnectTimer);
+    slot.disconnectTimer = setTimeout(() => {
+      slot.disconnectTimer = null;
+      if (slot.connected || !slot.human) return;
+      for (const s of this.slots) {
+        if (s.human && s.connected) this.sendToPlayer(s.id, { type: 'game:toast', message: `${slot.name} left · a CPU takes over` });
+      }
+      this.removeHuman(playerId);
+    }, this.reconnectGraceMs);
     this.scheduleEmptyCleanupIfNeeded();
   }
 
@@ -345,7 +420,7 @@ export class GameRoom {
     this.emptyRoomTimer = setTimeout(() => {
       const stillAny = this.slots.some((s) => s.human && s.connected);
       if (!stillAny) this.destroy();
-    }, 30000);
+    }, 120000);
   }
 
   private destroy() {
@@ -380,6 +455,24 @@ export class GameRoom {
           slot.team = target;
         }
         this.recomputeColors();
+        this.broadcastLobby();
+        return;
+      }
+
+      case 'lobby:setColor': {
+        if (this.started || !isValidPlayerColor(msg.color)) return;
+        if (slot.color === msg.color) return;
+        const takenByHuman = this.slots.some((s) => s.id !== playerId && s.human && s.color === msg.color);
+        if (takenByHuman) return;
+        const prevColor = slot.color;
+        const clashCpu = this.slots.find((s) => s.id !== playerId && !s.human && s.color === msg.color);
+        slot.color = msg.color;
+        if (clashCpu) {
+          const used = this.slots.filter((s) => s.id !== clashCpu.id).map((s) => s.color);
+          clashCpu.color = !used.includes(prevColor)
+            ? prevColor
+            : pickTeamColor(clashCpu.team, used);
+        }
         this.broadcastLobby();
         return;
       }
@@ -438,6 +531,7 @@ export class GameRoom {
       case 'game:dockPick':
       case 'game:tilePick':
       case 'game:cardPick':
+      case 'game:playRunCard':
       case 'game:tradeRequest':
       case 'game:tradeRespond':
         if (this.started) this.engine.handle(playerId, msg);
@@ -456,11 +550,57 @@ export class GameRoom {
   }
 }
 
+export interface RoomManagerLimits {
+  /** Rooms alive at once, server-wide. */
+  maxRooms: number;
+  /** Open sockets per client address. */
+  maxSocketsPerIp: number;
+  /** Rooms one client address may create per window. */
+  maxCreatesPerWindow: number;
+  createWindowMs: number;
+  /** Mid-match disconnect grace before a CPU takes the seat. */
+  reconnectGraceMs?: number;
+}
+
+const DEFAULT_LIMITS: RoomManagerLimits = {
+  maxRooms: Number(process.env.MAX_ROOMS) || 500,
+  maxSocketsPerIp: Number(process.env.MAX_SOCKETS_PER_IP) || 12,
+  maxCreatesPerWindow: 8,
+  createWindowMs: 10 * 60_000,
+};
+
 export class RoomManager {
   private rooms = new Map<string, GameRoom>();
   private socketPlayer = new WeakMap<WebSocket, { room: GameRoom; playerId: string }>();
+  private socketsByIp = new Map<string, number>();
+  private createLog = new Map<string, number[]>();
 
-  handleConnection(ws: WebSocket) {
+  constructor(private readonly limits: RoomManagerLimits = DEFAULT_LIMITS) {}
+
+  /** Returns true if this address may create another room right now (and records the attempt). */
+  private allowCreate(ip: string): boolean {
+    const now = Date.now();
+    const recent = (this.createLog.get(ip) || []).filter((t) => now - t < this.limits.createWindowMs);
+    if (recent.length >= this.limits.maxCreatesPerWindow) {
+      this.createLog.set(ip, recent);
+      return false;
+    }
+    recent.push(now);
+    this.createLog.set(ip, recent);
+    if (this.createLog.size > 5000) {
+      for (const [k, v] of this.createLog) if (!v.some((t) => now - t < this.limits.createWindowMs)) this.createLog.delete(k);
+    }
+    return true;
+  }
+
+  handleConnection(ws: WebSocket, ip = 'unknown') {
+    const open = this.socketsByIp.get(ip) || 0;
+    if (open >= this.limits.maxSocketsPerIp) {
+      ws.close(1013, 'Too many connections');
+      return;
+    }
+    this.socketsByIp.set(ip, open + 1);
+
     // Light per-socket flood guard: max 40 messages per 2s window
     let windowStart = Date.now();
     let windowCount = 0;
@@ -486,7 +626,7 @@ export class RoomManager {
       if (!msg) return;
 
       try {
-        this.dispatch(ws, msg);
+        this.dispatch(ws, msg, ip);
       } catch (err) {
         // A bug or odd input must never take the whole server (and every room) down
         console.error('Error handling message', msg.type, err);
@@ -494,6 +634,9 @@ export class RoomManager {
     });
 
     ws.on('close', () => {
+      const left = (this.socketsByIp.get(ip) || 1) - 1;
+      if (left > 0) this.socketsByIp.set(ip, left);
+      else this.socketsByIp.delete(ip);
       const binding = this.socketPlayer.get(ws);
       if (binding) {
         this.socketPlayer.delete(ws);
@@ -502,15 +645,27 @@ export class RoomManager {
     });
   }
 
-  private dispatch(ws: WebSocket, msg: ClientMessage) {
+  private sendError(ws: WebSocket, message: string) {
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'room:error', message } satisfies ServerMessage));
+  }
+
+  private dispatch(ws: WebSocket, msg: ClientMessage, ip: string) {
     if (msg.type === 'room:create') {
       const existing = this.socketPlayer.get(ws);
       if (existing) {
         existing.room.leavePlayer(existing.playerId);
         this.socketPlayer.delete(ws);
       }
+      if (this.rooms.size >= this.limits.maxRooms) {
+        this.sendError(ws, 'Server is busy. Please try again in a few minutes.');
+        return;
+      }
+      if (!this.allowCreate(ip)) {
+        this.sendError(ws, 'Too many rooms created. Please wait a few minutes.');
+        return;
+      }
       const code = makeRoomCode(new Set(this.rooms.keys()));
-      const room = new GameRoom(code, msg.name, ws, (c) => this.rooms.delete(c));
+      const room = new GameRoom(code, msg.name, ws, (c) => this.rooms.delete(c), msg.color, this.limits.reconnectGraceMs);
       this.rooms.set(code, room);
       this.socketPlayer.set(ws, { room, playerId: room.hostId });
       room.sendInitialToHost(ws);
@@ -526,12 +681,12 @@ export class RoomManager {
       const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
       const room = this.rooms.get(code);
       if (!room) {
-        ws.send(JSON.stringify({ type: 'room:error', message: `Room "${code}" not found` } satisfies ServerMessage));
+        this.sendError(ws, `Room "${code}" not found`);
         return;
       }
-      const res = room.joinPlayer(ws, msg.name, msg.token);
+      const res = room.joinPlayer(ws, msg.name, msg.token, msg.color);
       if (!res.ok) {
-        ws.send(JSON.stringify({ type: 'room:error', message: res.error } satisfies ServerMessage));
+        this.sendError(ws, res.error);
         return;
       }
       this.socketPlayer.set(ws, { room, playerId: res.playerId });

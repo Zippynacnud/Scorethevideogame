@@ -15,10 +15,11 @@
     "moduleResolution": "bundler",
     "isolatedModules": true,
     "moduleDetection": "force",
-    "allowJs": true,
     "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
-    "noEmit": true
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true
   },
   "exclude": [
     "dist"
@@ -27,6 +28,7 @@
     "src",
     "server",
     "server.ts",
-    "vite.config.ts"
+    "vite.config.ts",
+    "tests"
   ]
 }

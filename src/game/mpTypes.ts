@@ -59,10 +59,11 @@ export interface PlayerPrivateState {
 }
 
 export type ClientMessage =
-  | { type: 'room:create'; name: string }
-  | { type: 'room:join'; code: string; name: string; token?: string }
+  | { type: 'room:create'; name: string; color?: string }
+  | { type: 'room:join'; code: string; name: string; token?: string; color?: string }
   | { type: 'room:leave' }
   | { type: 'lobby:switchTeam'; team: Team }
+  | { type: 'lobby:setColor'; color: string }
   | { type: 'lobby:addCpu'; team: Team }
   | { type: 'lobby:removeCpu'; cpuId: string }
   | { type: 'lobby:setConfig'; pace?: Pace; dif?: Difficulty }
@@ -72,6 +73,7 @@ export type ClientMessage =
   | { type: 'game:dockPick'; promptId: string; value: string }
   | { type: 'game:tilePick'; promptId: string; tileKey: string }
   | { type: 'game:cardPick'; promptId: string; cardIds: number[] }
+  | { type: 'game:playRunCard'; cardId?: number }
   | { type: 'game:tradeRequest' }
   | { type: 'game:tradeRespond'; promptId: string; accept: boolean; cardIds: number[] };
 
