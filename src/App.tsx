@@ -120,9 +120,10 @@ export default function App() {
       void loadSettings();
       void loadLobby();
     };
-    if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(warm, { timeout: 3000 });
-      return () => window.cancelIdleCallback(id);
+    const w = window as Partial<Pick<Window, 'requestIdleCallback' | 'cancelIdleCallback'>>;
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warm, { timeout: 3000 });
+      return () => w.cancelIdleCallback?.(id);
     }
     const id = window.setTimeout(warm, 1200);
     return () => window.clearTimeout(id);

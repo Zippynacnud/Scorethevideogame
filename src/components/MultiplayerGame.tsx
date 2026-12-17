@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { HelpCircle, LogOut, Moon, Settings, Sun, Volume2, VolumeX } from 'lucide-react';
+import { HelpCircle, LogOut, Moon, Settings, Sun, Vibrate, VibrateOff, Volume2, VolumeX } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 import { canPlayRole } from '../game/cards';
 import type { ClientMessage, MatchPublicState, PlayerPrivateState } from '../game/mpTypes';
@@ -21,14 +21,17 @@ interface MultiplayerGameProps {
   rollMs: number;
   theme: ThemeMode;
   soundOn: boolean;
+  hapticOn: boolean;
   chipFlash: Record<string, ChipFlash | null>;
   onSend: (msg: ClientMessage) => void;
   onOpenGuide: () => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
+  onToggleHaptic: () => void;
   onLeaveRoom: () => void;
   /** Single-player mode: no room code, Settings button instead of the room menu. */
   solo?: boolean;
+  paused?: boolean;
   onOpenSettings?: () => void;
 }
 
@@ -38,22 +41,30 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
   rollMs,
   theme,
   soundOn,
+  hapticOn,
   chipFlash,
   onSend,
   onOpenGuide,
   onToggleTheme,
   onToggleSound,
+  onToggleHaptic,
   onLeaveRoom,
   solo = false,
+  paused = false,
   onOpenSettings,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [selIds, setSelIds] = useState<number[]>([]);
   const handContainerRef = useRef<HTMLDivElement | null>(null);
   const prevCardRects = useRef<Map<number, { rect: DOMRect; clone: HTMLElement }>>(new Map());
   const prevHandIds = useRef<Set<number>>(new Set());
   const enterTimestamps = useRef<Map<number, number>>(new Map());
   const lastSpinKey = useRef<number>(0);
+
+  useEffect(() => {
+    if (!menuOpen) setConfirmLeave(false);
+  }, [menuOpen]);
 
   // Reset card selection whenever server pick prompt changes
   useEffect(() => {
@@ -107,7 +118,7 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
         ghost.className = `${ghost.className.replace(/\b(in|pick|sel|dim)\b/g, '').trim()} ghost`;
         ghost.style.cssText = `left:${info.rect.left}px;top:${info.rect.top}px;width:${info.rect.width}px;height:${info.rect.height}px;`;
         document.body.appendChild(ghost);
-        window.setTimeout(() => ghost.remove(), 420);
+        window.setTimeout(() => ghost.remove(), 320);
       }
     }
 
@@ -175,7 +186,7 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
           ...self.dock,
           buttons: [
             { label: 'Cancel', value: 'cancel', alt: true },
-            { label: `Swap ${selIds.length}`, value: 'swap', disabled: selIds.length === 0 },
+            { label: 'Offer card', value: 'swap', disabled: selIds.length !== 1 },
           ],
           onPick: (val) => {
             onSend({
@@ -192,7 +203,7 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
           ...self.dock,
           buttons: [
             { label: 'Decline', value: 'decline', alt: true },
-            { label: `Accept (${selIds.length}/${req})`, value: 'accept', disabled: selIds.length !== req },
+            { label: 'Accept', value: 'accept', disabled: selIds.length !== req },
           ],
           onPick: (val) => {
             onSend({
@@ -217,6 +228,10 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
     return self.dock;
   }, [match.over, self.dock, self.pickMode, self.hand, selIds, isHost, onSend]);
 
+  const canTapRunCard = (c: Card): boolean => {
+    return !self.pickMode && self.idle && !self.tilePromptId && !match.over && c.t === 'run';
+  };
+
   const canPickCard = (c: Card): boolean => {
     const pm = self.pickMode;
     if (!pm) return false;
@@ -229,7 +244,12 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
 
   const handleCardClick = (c: Card) => {
     const pm = self.pickMode;
-    if (!pm) return;
+    if (!pm) {
+      if (canTapRunCard(c)) {
+        onSend({ type: 'game:playRunCard', cardId: c.id });
+      }
+      return;
+    }
     if (pm.kind === 'discard') {
       onSend({ type: 'game:cardPick', promptId: pm.promptId, cardIds: [c.id] });
       return;
@@ -248,7 +268,7 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
       return;
     }
     if (pm.kind === 'tradeOffer') {
-      setSelIds((prev) => (prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]));
+      setSelIds((prev) => (prev.includes(c.id) ? [] : [c.id]));
       return;
     }
     if (pm.kind === 'tradeRespond') {
@@ -261,33 +281,35 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
     }
   };
 
-  const renderPlayerStrip = (team: Team) => {
+  const renderPlayerStrip = (team: Team, slotClass: string) => {
     const ids = match.order.filter((id) => match.players[id]?.team === team);
     return (
-      <div className="side-strip">
+      <div className={`side-strip ${slotClass}`}>
         {ids.map((id) => {
           const p = match.players[id];
           const fl = chipFlash[id];
           const isMe = id === self.myId;
           const displayName = isMe ? 'You' : p.n;
+          const isOffline = Boolean(p.human && !p.connected);
+          const trophyCount = match.trophies[id] || 0;
+          const hasThree = !isOffline && trophyCount >= 3;
           return (
             <span key={id} className="chip">
               <span
-                className={`nm${fl ? ' go' : ''}`}
-                style={{
-                  ...(fl && fl.color ? { background: fl.color, borderColor: fl.color } : undefined),
-                  opacity: p.human && !p.connected ? 0.55 : 1,
-                }}
+                className={`nm${fl ? ' go' : ''}${isOffline ? ' offline' : ''}${hasThree ? ' rainbow' : ''}`}
+                style={fl && fl.color ? { background: fl.color, borderColor: fl.color } : undefined}
               >
-                <i className="dot" style={{ background: p.color }} />
+                <i className="dot" style={{ background: isOffline ? '#848c9c' : p.color }} />
                 <span>{fl?.label || displayName}</span>
+                {isOffline && !fl?.label && <em className="nm-off">Off</em>}
               </span>
               {!isMe && <small>{p.handCount}</small>}
-              <TrophyRow count={match.trophies[id] || 0} />
-              {id === teammateId && (
+              <TrophyRow count={trophyCount} />
+              {id === teammateId && !isOffline && (
                 <button
                   type="button"
                   className="tb"
+                  data-no-tap-haptic={!self.idle ? '1' : undefined}
                   aria-label="Trade cards"
                   onClick={() => onSend({ type: 'game:tradeRequest' })}
                 >
@@ -307,10 +329,10 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
 
   return (
     <>
-      <div className="app-shell">
-        <header className="flex items-center justify-between">
+      <div className="app-shell game-shell">
+        <header className="game-header flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <img src={LOGO_SRC} alt="Score" style={{ height: 28, width: 28 }} referrerPolicy="no-referrer" />
+            <img src={LOGO_SRC} alt="Score" className="brand-logo" referrerPolicy="no-referrer" />
             <span className="font-extrabold text-lg tracking-tight" style={{ color: 'var(--ink)' }}>
               Score
             </span>
@@ -352,12 +374,53 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
           </div>
         </header>
 
-        {renderPlayerStrip(oppTeam)}
+        <div className="landscape-bar">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!solo && (
+              <span
+                className="text-[11px] font-extrabold uppercase px-2 py-0.5 rounded-full shrink-0"
+                style={{ background: 'var(--panel)', border: '2px solid var(--line)', color: 'var(--ink2)' }}
+              >
+                {match.code}
+              </span>
+            )}
+            {!match.live && currentTurnMeta && (
+              <span className={`pill ${currentTurnMeta.team === myTeam ? 'me' : 'ai'}`} style={{ maxWidth: 120 }}>
+                <span className="truncate">
+                  {currentTurnMeta.id === self.myId ? 'Your turn' : `${currentTurnMeta.n}’s turn`}
+                </span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              className="pill"
+              aria-label="How to Play"
+              onClick={onOpenGuide}
+              style={{ padding: '3px 8px' }}
+            >
+              <HelpCircle size={15} />
+            </button>
+            <button
+              type="button"
+              className="pill"
+              aria-label={solo ? 'Settings' : 'Room Menu'}
+              onClick={() => (solo ? onOpenSettings?.() : setMenuOpen(true))}
+              style={{ padding: '3px 9px' }}
+            >
+              {solo ? <Settings size={15} /> : <LogOut size={14} />}
+            </button>
+          </div>
+        </div>
+
+        {renderPlayerStrip(oppTeam, 'strip-opp')}
 
         <HexBoard
           order={match.order}
           players={match.players}
           pos={match.pos}
+          trophies={match.trophies}
           legalMoves={self.legalMoves}
           myTeam={myTeam}
           onTileClick={(tileKey) => {
@@ -367,29 +430,31 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
           }}
         />
 
-        {renderPlayerStrip(myTeam)}
+        {renderPlayerStrip(myTeam, 'strip-me')}
 
-        <DockPanel view={dockView} rollMs={rollMs} />
+        <DockPanel view={dockView} rollMs={rollMs} paused={paused} />
 
         <div className="hand-row" ref={handContainerRef}>
           {self.hand.map((c) => {
             const isNew = !prevHandIds.current.has(c.id);
             if (isNew && !enterTimestamps.current.has(c.id)) {
-              enterTimestamps.current.set(c.id, now + newCardIdx++ * 70);
+              enterTimestamps.current.set(c.id, now + newCardIdx++ * 60);
             }
             const tEnter = enterTimestamps.current.get(c.id);
             const elapsed = tEnter !== undefined ? now - tEnter : 999;
-            const enterDelayMs = tEnter !== undefined && elapsed < 400 ? -elapsed : undefined;
+            const enterDelayMs = tEnter !== undefined && elapsed < 340 ? -elapsed : undefined;
 
-            const pickable = canPickCard(c);
+            const runReady = canTapRunCard(c);
+            const pickable = canPickCard(c) || runReady;
             const selected = selIds.includes(c.id);
-            const dimmed = Boolean(self.pickMode && !pickable);
+            const dimmed = Boolean(self.pickMode && !canPickCard(c));
 
             return (
               <PlayingCard
                 key={c.id}
                 card={c}
                 pickable={pickable}
+                runReady={runReady}
                 selected={selected}
                 dimmed={dimmed}
                 enterDelayMs={enterDelayMs}
@@ -410,8 +475,8 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
           <div className="box">
             <h2>Room {match.code}</h2>
 
-            <span className="sheet-label">Appearance &amp; Sound</span>
-            <div className="flex gap-2">
+            <span className="sheet-label">Appearance, Sound &amp; Haptics</span>
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 className="pill flex-1 justify-center py-2.5 gap-1.5"
@@ -428,6 +493,15 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
                 {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
                 <span>{soundOn ? 'Sound On' : 'Muted'}</span>
               </button>
+              <button
+                type="button"
+                className="pill flex-1 justify-center py-2.5 gap-1.5"
+                data-no-tap-haptic="1"
+                onClick={onToggleHaptic}
+              >
+                {hapticOn ? <Vibrate size={15} /> : <VibrateOff size={15} />}
+                <span>{hapticOn ? 'Haptics On' : 'Haptics Off'}</span>
+              </button>
             </div>
 
             <div className="row-btns" style={{ marginTop: 16 }}>
@@ -437,13 +511,20 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
               <button
                 type="button"
                 className="flip"
-                style={{ background: 'var(--red)', boxShadow: '0 4px 0 #c91e1e' }}
+                style={{
+                  background: confirmLeave ? '#b91c1c' : 'var(--red)',
+                  boxShadow: '0 4px 0 #8a1414',
+                }}
                 onClick={() => {
+                  if (!confirmLeave) {
+                    setConfirmLeave(true);
+                    return;
+                  }
                   setMenuOpen(false);
                   onLeaveRoom();
                 }}
               >
-                Leave Room
+                {confirmLeave ? 'Confirm Leave' : 'Leave Room'}
               </button>
             </div>
 

@@ -1136,6 +1136,107 @@ button {
   line-height: 1.35;
 }
 
+.guide-copy {
+  color: var(--ink2);
+}
+
+.guide-copy strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.guide-c-atk,
+.guide-copy strong.guide-c-atk {
+  color: #e62424;
+}
+
+.guide-c-def,
+.guide-copy strong.guide-c-def {
+  color: #198be0;
+}
+
+.guide-c-mid,
+.guide-copy strong.guide-c-mid {
+  color: #169841;
+}
+
+.guide-c-en,
+.guide-copy strong.guide-c-en {
+  color: var(--ink);
+}
+
+.guide-c-yel,
+.guide-copy strong.guide-c-yel {
+  color: #c79100;
+}
+
+:root[data-theme="dark"] .guide-c-atk,
+:root[data-theme="dark"] .guide-copy strong.guide-c-atk {
+  color: #ff5959;
+}
+
+:root[data-theme="dark"] .guide-c-def,
+:root[data-theme="dark"] .guide-copy strong.guide-c-def {
+  color: #4fc3ff;
+}
+
+:root[data-theme="dark"] .guide-c-mid,
+:root[data-theme="dark"] .guide-copy strong.guide-c-mid {
+  color: #4ade80;
+}
+
+:root[data-theme="dark"] .guide-c-yel,
+:root[data-theme="dark"] .guide-copy strong.guide-c-yel {
+  color: #fddc5c;
+}
+
+.guide-trophies {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.guide-cards-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 340px;
+  margin: 4px 0 8px;
+}
+
+.guide-card-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.guide-card-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.guide-special-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.guide-subhead {
+  margin: 10px 0 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink2);
+}
+
 .settings-grid,
 .settings-col {
   display: flex;
@@ -1599,21 +1700,54 @@ button {
   }
 
   .guide-box .cd.sm {
-    width: clamp(28px, 6.8dvh, 44px);
-    height: clamp(39px, 9.5dvh, 62px);
+    width: clamp(26px, 6dvh, 42px);
+    height: clamp(36px, 8.4dvh, 58px);
   }
 
   .guide-box .cd.sm .n {
-    font-size: clamp(13px, 3.1dvh, 20px);
+    font-size: clamp(12px, 2.8dvh, 19px);
   }
 
   .guide-box .cd.sm.wide .n {
-    font-size: clamp(11px, 2.6dvh, 17px);
+    font-size: clamp(10px, 2.4dvh, 16px);
   }
 
   .guide-box .cd.sm .ic {
-    width: clamp(6px, 1.3dvh, 9px);
-    height: clamp(8px, 1.8dvh, 12px);
+    width: clamp(6px, 1.2dvh, 9px);
+    height: clamp(7px, 1.6dvh, 12px);
+  }
+
+  .guide-trophies {
+    margin-top: clamp(4px, 1dvh, 8px);
+    gap: 5px;
+  }
+
+  .guide-trophies svg {
+    width: clamp(18px, 4.4dvh, 26px);
+    height: clamp(18px, 4.4dvh, 26px);
+  }
+
+  .guide-cards-row {
+    margin: 2px 0 clamp(4px, 1dvh, 8px);
+    gap: clamp(4px, 1vw, 8px);
+  }
+
+  .guide-card-slot {
+    gap: 3px;
+  }
+
+  .guide-card-label {
+    font-size: clamp(8.5px, 1.9dvh, 10.5px);
+  }
+
+  .guide-special-stack {
+    gap: clamp(4px, 1dvh, 8px);
+    margin-top: 2px;
+  }
+
+  .guide-subhead {
+    margin: clamp(5px, 1.1dvh, 10px) 0 2px;
+    font-size: clamp(9px, 2dvh, 11px);
   }
 
   .guide-actions {
