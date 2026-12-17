@@ -10,7 +10,7 @@ interface HowToPlayModalProps {
 const CHALLENGE_CARDS = [
   { card: { id: -2, t: 'atk' as const, r: 10 }, label: 'Attack', colorClass: 'guide-c-atk' },
   { card: { id: -3, t: 'def' as const, r: 9 }, label: 'Defense', colorClass: 'guide-c-def' },
-  { card: { id: -4, t: 'mid' as const, r: 11 }, label: 'Midfielder', colorClass: 'guide-c-mid' },
+  { card: { id: -4, t: 'mid' as const, r: 11 }, label: 'Midfielder', splitMid: true },
   { card: { id: -5, t: 'en' as const, r: 1 }, label: 'Energy', colorClass: 'guide-c-en' },
 ];
 
@@ -66,10 +66,17 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
               3. Challenges
             </div>
             <div className="guide-cards-row">
-              {CHALLENGE_CARDS.map(({ card, label, colorClass }) => (
+              {CHALLENGE_CARDS.map(({ card, label, colorClass, splitMid }) => (
                 <div key={card.id} className="guide-card-slot">
                   <PlayingCard card={card} size="sm" />
-                  <span className={`guide-card-label ${colorClass}`}>{label}</span>
+                  {splitMid ? (
+                    <span className="guide-card-label">
+                      <span className="guide-c-atk">Mid</span>
+                      <span className="guide-c-def">fielder</span>
+                    </span>
+                  ) : (
+                    <span className={`guide-card-label ${colorClass}`}>{label}</span>
+                  )}
                 </div>
               ))}
             </div>
@@ -77,7 +84,8 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
               Move onto an opponent to start a Challenge. The mover plays{' '}
               <strong className="guide-c-atk">Attack</strong> and the target plays{' '}
               <strong className="guide-c-def">Defense</strong> (or a{' '}
-              <strong className="guide-c-mid">Midfielder</strong> for either role), plus an optional{' '}
+              <strong className="guide-c-atk">Mid</strong>
+              <strong className="guide-c-def">fielder</strong> for either role), plus an optional{' '}
               <strong>Energy</strong> card.{' '}
               <strong>Aces (of any card type) double whatever number card they are played with!</strong> Highest total
               wins a trophy and sends the loser back to one of their own corners.
