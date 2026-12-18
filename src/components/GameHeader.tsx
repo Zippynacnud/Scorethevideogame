@@ -1,5 +1,5 @@
 import React from 'react';
-import { HelpCircle, LogOut, Settings } from 'lucide-react';
+import { HelpCircle, Settings } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 
 export interface TurnInfo {
@@ -56,7 +56,7 @@ const HeaderButtons: React.FC<{
         onClick={onOpenMenu}
         style={{ padding: compact ? '3px 9px' : '4px 10px' }}
       >
-        {solo ? <Settings size={size} /> : <LogOut size={size - 1} />}
+        <Settings size={size} />
       </button>
     </>
   );

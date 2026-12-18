@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_PLAYER_COLOR, pickTeamColor } from '../game/colors';
 import { MatchEngine, type MatchPlayerInit } from '../game/match/MatchEngine';
+import { DEFAULT_MODIFIERS, type Modifiers } from '../game/modifiers';
 import type { ChipFlash, ClientMessage, MatchPublicState, PlayerPrivateState } from '../game/mpTypes';
 import type { Difficulty, GameFormat } from '../game/types';
 import { playMatchSound } from '../lib/matchSound';
@@ -42,7 +43,11 @@ export function useSoloMatch({ showToast, dif, playerColor = DEFAULT_PLAYER_COLO
   const [snapshot, setSnapshot] = useState<{ match: MatchPublicState; self: PlayerPrivateState } | null>(null);
   const [chipFlash, setChipFlash] = useState<Record<string, ChipFlash | null>>({});
   const engineRef = useRef<MatchEngine | null>(null);
-  const lastConfig = useRef<{ fmt: GameFormat; live: boolean }>({ fmt: '1v1', live: true });
+  const lastConfig = useRef<{ fmt: GameFormat; live: boolean; mods: Modifiers }>({
+    fmt: '1v1',
+    live: true,
+    mods: DEFAULT_MODIFIERS,
+  });
   const colorRef = useRef(playerColor);
   colorRef.current = playerColor;
   const cbRef = useRef({ showToast, onExit, onStarted });
@@ -85,13 +90,13 @@ export function useSoloMatch({ showToast, dif, playerColor = DEFAULT_PLAYER_COLO
   useEffect(() => () => engineRef.current?.stop(), []);
 
   const start = useCallback(
-    (fmt: GameFormat, live: boolean) => {
+    (fmt: GameFormat, live: boolean, mods: Modifiers = DEFAULT_MODIFIERS) => {
       const engine = getEngine();
-      lastConfig.current = { fmt, live };
+      lastConfig.current = { fmt, live, mods };
       setChipFlash({});
       setSnapshot(null);
       cbRef.current.onStarted(fmt, live);
-      engine.start({ players: buildPlayers(fmt, colorRef.current), pace: live ? 'Live' : 'Turns', dif });
+      engine.start({ players: buildPlayers(fmt, colorRef.current), pace: live ? 'Live' : 'Turns', dif, mods });
     },
     [getEngine, dif]
   );
@@ -108,7 +113,7 @@ export function useSoloMatch({ showToast, dif, playerColor = DEFAULT_PLAYER_COLO
   const send = useCallback(
     (msg: ClientMessage) => {
       if (msg.type === 'lobby:rematch') {
-        start(lastConfig.current.fmt, lastConfig.current.live);
+        start(lastConfig.current.fmt, lastConfig.current.live, lastConfig.current.mods);
       } else if (msg.type === 'lobby:backToLobby') {
         stop();
         cbRef.current.onExit();

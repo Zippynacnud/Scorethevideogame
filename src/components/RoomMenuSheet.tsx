@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Moon, Sun, Vibrate, VibrateOff, Volume2, VolumeX } from 'lucide-react';
 import type { ThemeMode } from '../game/types';
+import { QuickToggles } from './QuickToggles';
 
 interface RoomMenuSheetProps {
   code: string;
@@ -43,25 +43,14 @@ export const RoomMenuSheet: React.FC<RoomMenuSheetProps> = ({
         <h2>Room {code}</h2>
 
         <span className="sheet-label">Appearance, Sound &amp; Haptics</span>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="pill flex-1 justify-center py-2.5 gap-1.5" onClick={onToggleTheme}>
-            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
-          </button>
-          <button type="button" className="pill flex-1 justify-center py-2.5 gap-1.5" onClick={onToggleSound}>
-            {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
-            <span>{soundOn ? 'Sound On' : 'Muted'}</span>
-          </button>
-          <button
-            type="button"
-            className="pill flex-1 justify-center py-2.5 gap-1.5"
-            data-no-tap-haptic="1"
-            onClick={onToggleHaptic}
-          >
-            {hapticOn ? <Vibrate size={15} /> : <VibrateOff size={15} />}
-            <span>{hapticOn ? 'Haptics On' : 'Haptics Off'}</span>
-          </button>
-        </div>
+        <QuickToggles
+          theme={theme}
+          soundOn={soundOn}
+          hapticOn={hapticOn}
+          onToggleTheme={onToggleTheme}
+          onToggleSound={onToggleSound}
+          onToggleHaptic={onToggleHaptic}
+        />
 
         <div className="row-btns" style={{ marginTop: 16 }}>
           <button type="button" className="flip alt" onClick={onResume}>

@@ -26,6 +26,7 @@ function orientTileKey(k: string, mirror: boolean): string {
 interface TileGeometry {
   key: string;
   points: string;
+  innerPoints: string;
   color: string;
   center: [number, number];
 }
@@ -36,7 +37,13 @@ const GEOMETRY: Record<'normal' | 'mirror', { tiles: TileGeometry[]; byKey: Map<
     const tiles = Object.entries(TILES).map(([key, t]): TileGeometry => {
       const disp = TILES[orientTileKey(key, mirror)] || t;
       const c = tileCenter(disp);
-      return { key, points: hexPoints(c[0] + 3, c[1] + 2, R - 2.5), color: TILE_COLORS[t.col], center: c };
+      return {
+        key,
+        points: hexPoints(c[0] + 3, c[1] + 2, R - 2.5),
+        innerPoints: hexPoints(c[0] + 3, c[1] + 2, R - 7.5),
+        color: TILE_COLORS[t.col],
+        center: c,
+      };
     });
     return { tiles, byKey: new Map(tiles.map((g) => [g.key, g])) };
   };
@@ -81,7 +88,13 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
 
   return (
     <div className="boardwrap">
-      <svg id="board" role="group" aria-label="Game board" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} xmlns="http://www.w3.org/2000/svg">
+      <svg
+        id="board"
+        role="group"
+        aria-label="Game board"
+        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+        xmlns="http://www.w3.org/2000/svg"
+      >
         <defs>
           <linearGradient id="score-rainbow-ring" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stopColor="#ff3b5c" />
@@ -93,42 +106,50 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
           </linearGradient>
         </defs>
         <g>
-          {geo.tiles.map((g) => {
-            const isOk = legal.has(g.key);
-            const foes = isOk ? (occupants.get(g.key) || []).filter((id) => players[id]?.team !== myTeam) : [];
-            const isChallenge = foes.length > 0;
-            const cls = isOk ? (isChallenge ? 'hex ok ch' : 'hex ok') : 'hex';
-            const choose = () => {
-              fx.tap();
-              onTileClick(g.key);
-            };
-            return (
-              <polygon
-                key={g.key}
-                points={g.points}
-                className={cls}
-                fill={g.color}
-                stroke={g.color}
-                onClick={isOk ? choose : undefined}
-                role={isOk ? 'button' : undefined}
-                tabIndex={isOk ? 0 : undefined}
-                aria-label={
-                  isOk ? (isChallenge ? `Challenge ${foes.map((id) => players[id]?.f).join(' and ')}` : 'Move here') : undefined
-                }
-                onKeyDown={
-                  isOk
-                    ? (e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          choose();
-                        }
-                      }
-                    : undefined
-                }
-              />
-            );
-          })}
+          {geo.tiles.map((g) =>
+            legal.has(g.key) ? null : (
+              <polygon key={g.key} points={g.points} className="hex" fill={g.color} stroke={g.color} />
+            )
+          )}
         </g>
+        {legal.size > 0 && (
+          <g>
+            {geo.tiles.map((g) => {
+              if (!legal.has(g.key)) return null;
+              const foes = (occupants.get(g.key) || []).filter((id) => players[id]?.team !== myTeam);
+              const isChallenge = foes.length > 0;
+              const cls = isChallenge ? 'hex ok ch' : 'hex ok';
+              const choose = () => {
+                fx.tap();
+                onTileClick(g.key);
+              };
+              return (
+                <React.Fragment key={g.key}>
+                  <polygon
+                    points={g.points}
+                    className={cls}
+                    fill={g.color}
+                    stroke={g.color}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={choose}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={
+                      isChallenge ? `Challenge ${foes.map((id) => players[id]?.f).join(' and ')}` : 'Move here'
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        choose();
+                      }
+                    }}
+                  />
+                  <polygon points={g.innerPoints} className={`hex-ring${isChallenge ? ' ch' : ''}`} />
+                </React.Fragment>
+              );
+            })}
+          </g>
+        )}
         <g>
           {order.map((id) => {
             const k = pos[id];

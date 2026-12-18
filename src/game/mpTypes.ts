@@ -1,3 +1,4 @@
+import type { Modifiers } from './modifiers';
 import type { Card, CoinOutcome, Difficulty, DockView, Pace, PlayerMeta, Team } from './types';
 
 export interface LobbyPlayer {
@@ -15,6 +16,7 @@ export interface RoomLobbyState {
   hostId: string;
   pace: Pace;
   dif: Difficulty;
+  mods: Modifiers;
   players: LobbyPlayer[];
   started: boolean;
 }
@@ -31,6 +33,7 @@ export interface MatchPublicState {
   hostId: string;
   live: boolean;
   dif: Difficulty;
+  mods: Modifiers;
   over: boolean;
   winnerTeam: Team | null;
   winnerId: string | null;
@@ -66,7 +69,7 @@ export type ClientMessage =
   | { type: 'lobby:setColor'; color: string }
   | { type: 'lobby:addCpu'; team: Team }
   | { type: 'lobby:removeCpu'; cpuId: string }
-  | { type: 'lobby:setConfig'; pace?: Pace; dif?: Difficulty }
+  | { type: 'lobby:setConfig'; pace?: Pace; dif?: Difficulty; mods?: Modifiers }
   | { type: 'lobby:start' }
   | { type: 'lobby:rematch' }
   | { type: 'lobby:backToLobby' }

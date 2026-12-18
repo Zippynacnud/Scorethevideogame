@@ -1,5 +1,6 @@
 import { isValidPlayerColor } from '../src/game/colors.ts';
 import type { ClientMessage } from '../src/game/mpTypes.ts';
+import { sanitizeModifiers } from '../src/game/modifiers.ts';
 
 const MAX_STR = 64;
 const MAX_CARD_IDS = 5;
@@ -53,7 +54,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'lobby:setConfig': {
       const pace = m.pace === 'Live' || m.pace === 'Turns' ? m.pace : undefined;
       const dif = m.dif === 'easy' || m.dif === 'med' || m.dif === 'hard' ? m.dif : undefined;
-      return { type: m.type, pace, dif };
+      const mods = m.mods && typeof m.mods === 'object' ? sanitizeModifiers(m.mods) : undefined;
+      return { type: m.type, pace, dif, mods };
     }
     case 'game:dockPick':
       return isStr(m.promptId) && isStr(m.value) ? { type: m.type, promptId: m.promptId, value: m.value } : null;

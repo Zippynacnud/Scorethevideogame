@@ -8,6 +8,7 @@ import type {
   PlayerPrivateState,
   ServerDockView,
 } from '../mpTypes.ts';
+import { DEFAULT_MODIFIERS, activeModNames, pRun, rollFactor, sanitizeModifiers, type Modifiers } from '../modifiers.ts';
 import { coinFlip, pickRandom, shuffle } from '../random.ts';
 import type { Card, CoinOutcome, Difficulty, Pace, PlayerMeta, Role, Team } from '../types.ts';
 import { DIFFICULTY_CFG, aiPickCombo, botChooseMove, botReact, cardScore } from './bots.ts';
@@ -87,6 +88,8 @@ export interface MatchConfig {
   players: MatchPlayerInit[];
   pace: Pace;
   dif: Difficulty;
+  /** Optional rule modifiers (see modifiers.ts). Anything missing or invalid falls back to off. */
+  mods?: Modifiers;
 }
 
 export interface MatchOptions {
@@ -96,7 +99,7 @@ export interface MatchOptions {
   timeScale?: number;
 }
 
-const CHALLENGE_TIMER_MS = 10_000;
+const CHALLENGE_TIMER_MS = 12_000;
 const LIVE_HINT_DELAY_MS = 6_000;
 /** How long an offline player's prompt waits before a CPU answers for them. */
 const OFFLINE_PROMPT_FALLBACK_MS = 2_000;
@@ -113,6 +116,7 @@ export class MatchEngine {
   private emitQueued = false;
   private readonly host: MatchHost;
   private readonly rollMs: number;
+  private mods: Modifiers = DEFAULT_MODIFIERS;
   private readonly timeScale: number;
 
   // Match state
@@ -272,6 +276,7 @@ export class MatchEngine {
       hostId,
       live: this.pace === 'Live',
       dif: this.dif,
+      mods: this.mods,
       over: this.over,
       winnerTeam: this.winnerTeam,
       winnerId: this.winnerId,
@@ -822,8 +827,14 @@ export class MatchEngine {
     });
   }
 
+  /** Spaces a coin RUN moves: 1, or up to 2 with Burst. */
+  private coinRunRange(): number {
+    return this.mods.burst ? 2 : 1;
+  }
+
   private async spinCoin(w: string, g: number): Promise<CoinOutcome> {
-    const out = coinFlip();
+    const out = coinFlip(pRun(this.mods));
+    const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ['#7ed957', '#ff3131', '#fddc5c', '#38b6ff'];
 
@@ -841,7 +852,7 @@ export class MatchEngine {
     // Broadcast silent chip flash to other players (and never audio to other players)
     const steps = [0, 0.11, 0.27, 0.51, 0.84];
     for (let i = 0; i < steps.length; i++) {
-      const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * this.rollMs);
+      const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * rollMs);
       await this.sleep(waitMs, g);
       if (this.busy[w] || this.over) break;
       for (const id of this.humanIds()) {
@@ -849,7 +860,7 @@ export class MatchEngine {
       }
     }
 
-    const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * this.rollMs));
+    const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * rollMs));
     await this.sleep(remaining, g);
 
     const endColor = out === 'RUN' ? '#5ec164' : '#ff3131';
@@ -1364,7 +1375,7 @@ export class MatchEngine {
     if (this.busy[w] || this.over) return;
     await this.sleep(210, g);
     if (this.busy[w] || this.over) return;
-    if (out === 'RUN') await this.moveFlow(w, 1, false, g);
+    if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
     else await this.cardFlow(w, g);
   }
 
@@ -1560,7 +1571,7 @@ export class MatchEngine {
       }
       const out = await this.spinCoin(w, g);
       await this.sleep(260, g);
-      if (out === 'RUN') await this.moveFlow(w, 1, false, g);
+      if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
       return;
     }
@@ -1624,7 +1635,7 @@ export class MatchEngine {
       if (this.busy[w] || this.over) return;
       await this.sleep(200, g);
       if (this.busy[w] || this.over) return;
-      if (out === 'RUN') await this.moveFlow(w, 1, false, g);
+      if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
     }
     if (!this.busy[w] && !this.over) this.drawUp(w);
@@ -1656,6 +1667,7 @@ export class MatchEngine {
     this.active = true;
     this.pace = cfg.pace;
     this.dif = cfg.dif;
+    this.mods = sanitizeModifiers(cfg.mods);
     this.paused = false;
     this.over = false;
     this.winnerTeam = null;
@@ -1729,6 +1741,11 @@ export class MatchEngine {
 
     this.turnPlayerId = this.order[0];
     this.emit();
+
+    const modNames = activeModNames(this.mods);
+    if (modNames.length) {
+      for (const id of this.humanIds()) this.host.toast(id, `Modifiers: ${modNames.join(' · ')}`);
+    }
 
     if (this.pace === 'Live') {
       for (const id of this.order) this.runLiveLoop(g, id);

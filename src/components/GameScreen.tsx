@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canPlayRole } from '../game/cards';
+import { rollFactor } from '../game/modifiers';
 import type { ClientMessage, MatchPublicState, PlayerPrivateState } from '../game/mpTypes';
 import { fx } from '../game/sound';
 import type { Card, DockView, Team, ThemeMode } from '../game/types';
@@ -39,7 +40,7 @@ interface GameScreenProps {
 export const GameScreen: React.FC<GameScreenProps> = ({
   match,
   self,
-  rollMs,
+  rollMs: baseRollMs,
   theme,
   soundOn,
   hapticOn,
@@ -54,6 +55,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   paused = false,
   onOpenSettings,
 }) => {
+  const rollMs = Math.max(1, Math.round(baseRollMs * rollFactor(match.mods)));
   const [menuOpen, setMenuOpen] = useState(false);
   const [selIds, setSelIds] = useState<number[]>([]);
   const handContainerRef = useRef<HTMLDivElement | null>(null);
@@ -296,7 +298,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 <span>{fl?.label || displayName}</span>
                 {isOffline && !fl?.label && <em className="nm-off">Off</em>}
               </span>
-              {!isMe && <small>{p.handCount}</small>}
               <TrophyRow count={trophyCount} />
               {id === teammateId && !isOffline && (
                 <button

@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { Moon, RotateCcw, Sun, Users, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
-import type { Difficulty, GameFormat, Pace, ThemeMode } from '../game/types';
+import { activeModNames, type Modifiers } from '../game/modifiers';
+import { FORMAT_DESC, type Difficulty, type GameFormat, type Pace, type ThemeMode } from '../game/types';
 import { getInitialName, savePlayerName, type SavedMpSession } from '../lib/ui';
 import { ColorPicker } from './ColorPicker';
+import { ModifiersModal } from './ModifiersModal';
 
 interface StartMenuProps {
   fmt: GameFormat;
   pace: Pace;
   dif: Difficulty;
+  mods: Modifiers;
   playerColor: string;
   theme: ThemeMode;
   soundOn: boolean;
@@ -20,6 +23,7 @@ interface StartMenuProps {
   onChangeFmt: (f: GameFormat) => void;
   onChangePace: (p: Pace) => void;
   onChangeDif: (d: Difficulty) => void;
+  onChangeMods: (m: Modifiers) => void;
   onChangeColor: (c: string) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
@@ -32,17 +36,11 @@ interface StartMenuProps {
   onDismissSavedSession?: () => void;
 }
 
-const FMT_DESC: Record<GameFormat, string> = {
-  '1v1': 'Classic duel: you vs one CPU opponent',
-  '1v2': 'You solo vs two CPU opponents',
-  '2v1': 'You and a CPU teammate vs one opponent',
-  '2v2': 'Two teams of two · swap cards with your teammate',
-};
-
 export const StartMenu: React.FC<StartMenuProps> = ({
   fmt,
   pace,
   dif,
+  mods,
   playerColor,
   theme,
   soundOn,
@@ -54,6 +52,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   onChangeFmt,
   onChangePace,
   onChangeDif,
+  onChangeMods,
   onChangeColor,
   onToggleTheme,
   onToggleSound,
@@ -68,6 +67,8 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   const [tab, setTab] = useState<'solo' | 'mp'>(initialRoomCode ? 'mp' : 'solo');
   const [playerName, setPlayerName] = useState(getInitialName);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
+  const [modsOpen, setModsOpen] = useState(false);
+  const modCount = activeModNames(mods).length;
 
   const effectiveName = playerName.trim() || 'Player';
 
@@ -83,12 +84,12 @@ export const StartMenu: React.FC<StartMenuProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="pill gap-1.5"
+            className="pill"
             onClick={onToggleTheme}
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
           >
-            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
           <button
             type="button"
@@ -206,7 +207,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                     ))}
                   </div>
                   <p className="menu-fmt-desc m-0 mt-1.5 text-xs font-bold" style={{ color: 'var(--ink2)' }}>
-                    {FMT_DESC[fmt]}
+                    {FORMAT_DESC[fmt]}
                   </p>
                 </div>
 
@@ -245,6 +246,17 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <div>
+                  <span className="sheet-label" style={{ marginTop: 2 }}>
+                    Modifiers
+                  </span>
+                  <div className="seg">
+                    <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
+                      {modCount ? `${modCount} on · Edit` : 'Off · Edit'}
+                    </button>
+                  </div>
+                </div>
               </>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -270,47 +282,48 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  className="flip w-full menu-create-btn"
-                  style={{ minHeight: 48, fontSize: 17 }}
-                  disabled={mpConnecting}
-                  onClick={() => onCreateRoom(effectiveName)}
-                >
-                  {mpConnecting ? 'Connecting…' : 'Create Room'}
-                </button>
+                <div className="h-px my-0.5" style={{ background: 'var(--line)' }} />
 
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
-                  <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink2)' }}>
-                    or join with code
+                <div className="flex flex-col gap-2">
+                  <span className="sheet-label" style={{ marginTop: 0 }}>
+                    Create or join a room
                   </span>
-                  <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
-                </div>
 
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    maxLength={4}
-                    value={roomCode}
-                    onChange={(e) => setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                    placeholder="CODE"
-                    className="w-28 rounded-xl px-3 py-2 text-center text-lg font-extrabold tracking-widest uppercase outline-none"
-                    style={{
-                      background: 'var(--bg)',
-                      border: '2px solid var(--line)',
-                      color: 'var(--ink)',
-                    }}
-                  />
                   <button
                     type="button"
-                    className="flip alt flex-1"
-                    style={{ minHeight: 44, fontSize: 16, border: '2px solid var(--line)' }}
-                    disabled={mpConnecting || roomCode.trim().length < 4}
-                    onClick={() => onJoinRoom(roomCode.trim(), effectiveName)}
+                    className="flip w-full menu-create-btn"
+                    style={{ minHeight: 48, fontSize: 17 }}
+                    disabled={mpConnecting}
+                    onClick={() => onCreateRoom(effectiveName)}
                   >
-                    Join Room
+                    {mpConnecting ? 'Connecting…' : 'Create Room'}
                   </button>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={roomCode}
+                      onChange={(e) => setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      placeholder="CODE"
+                      aria-label="Room code"
+                      className="w-28 rounded-xl px-3 py-2 text-center text-lg font-extrabold tracking-widest uppercase outline-none"
+                      style={{
+                        background: 'var(--bg)',
+                        border: '2px solid var(--line)',
+                        color: 'var(--ink)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="flip alt flex-1"
+                      style={{ minHeight: 44, fontSize: 16, border: '2px solid var(--line)' }}
+                      disabled={mpConnecting || roomCode.trim().length < 4}
+                      onClick={() => onJoinRoom(roomCode.trim(), effectiveName)}
+                    >
+                      Join Room
+                    </button>
+                  </div>
                 </div>
 
                 {mpError && (
@@ -348,6 +361,8 @@ export const StartMenu: React.FC<StartMenuProps> = ({
           </button>
         </div>
       </main>
+
+      {modsOpen && <ModifiersModal mods={mods} onChange={onChangeMods} onClose={() => setModsOpen(false)} />}
     </div>
   );
 };

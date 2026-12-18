@@ -14,9 +14,9 @@ export function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-/** Cryptographically random coin flip, so the outcome can't be predicted or biased. */
-export function coinFlip(): 'RUN' | 'CARD' {
+/** Cryptographically random coin flip, so the outcome can't be predicted. `pRun` is only ever changed by the Blitz/Scout modifiers. */
+export function coinFlip(pRun = 0.5): 'RUN' | 'CARD' {
   const a = new Uint32Array(1);
   globalThis.crypto.getRandomValues(a);
-  return a[0] / 4294967296 < 0.5 ? 'RUN' : 'CARD';
+  return a[0] / 4294967296 < pRun ? 'RUN' : 'CARD';
 }

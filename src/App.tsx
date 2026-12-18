@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { StartMenu } from './components/StartMenu';
+import { DEFAULT_MODIFIERS, type Modifiers } from './game/modifiers';
 import { fx } from './game/sound';
 import type { Difficulty, GameFormat, Pace, ThemeMode } from './game/types';
 import { useMultiplayerClient } from './hooks/useMultiplayerClient';
@@ -30,6 +31,7 @@ export default function App() {
   const [fmt, setFmt] = useState<GameFormat>('1v1');
   const [pace, setPace] = useState<Pace>('Live');
   const [dif, setDif] = useState<Difficulty>('med');
+  const [mods, setMods] = useState<Modifiers>(DEFAULT_MODIFIERS);
   const [playerColor, setPlayerColor] = useState<string>(getInitialColor);
   const [soundOn, setSoundOn] = useState(true);
   const [hapticOn, setHapticOn] = useState<boolean>(getInitialHaptic);
@@ -162,6 +164,7 @@ export default function App() {
             fmt={fmt}
             pace={pace}
             dif={dif}
+            mods={mods}
             playerColor={playerColor}
             theme={theme}
             soundOn={soundOn}
@@ -173,11 +176,12 @@ export default function App() {
             onChangeFmt={setFmt}
             onChangePace={setPace}
             onChangeDif={setDif}
+            onChangeMods={setMods}
             onChangeColor={setPlayerColor}
             onToggleTheme={toggleTheme}
             onToggleSound={toggleSound}
             onToggleHaptic={toggleHaptic}
-            onPlay={() => solo.start(fmt, pace === 'Live')}
+            onPlay={() => solo.start(fmt, pace === 'Live', mods)}
             onHowToPlay={() => setGuideOpen(true)}
             onCreateRoom={(name) => {
               fx.ac();
@@ -281,7 +285,7 @@ export default function App() {
             }}
             onChangeHaptic={setHaptic}
             onClose={() => setSettingsOpen(false)}
-            onNewGame={(newFmt, newPace) => solo.start(newFmt, newPace === 'Live')}
+            onNewGame={(newFmt, newPace) => solo.start(newFmt, newPace === 'Live', mods)}
             onMainMenu={handleReturnToMenu}
           />
         )}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import type { Difficulty, GameFormat, Pace, ThemeMode } from '../game/types';
+import { FORMAT_DESC, type Difficulty, type GameFormat, type Pace, type ThemeMode } from '../game/types';
 import { ColorPicker } from './ColorPicker';
+import { QuickToggles } from './QuickToggles';
 
 interface SettingsModalProps {
   open: boolean;
@@ -77,9 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 ))}
               </div>
-              <p className="note">
-                1v2: you solo vs two CPUs · 2v1: you and a CPU teammate vs one · 2v2: two teams of two
-              </p>
+              <p className="note">{FORMAT_DESC[pendFmt]}</p>
             </div>
 
             <div>
@@ -99,20 +98,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div>
-              <span className="sheet-label">Haptics</span>
-              <div className="seg">
-                {(['On', 'Off'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    data-no-tap-haptic="1"
-                    className={(hapticOn ? 'On' : 'Off') === v ? 'on' : ''}
-                    onClick={() => onChangeHaptic(v === 'On')}
-                  >
-                    {v === 'On' ? 'Haptics On' : 'Haptics Off'}
-                  </button>
-                ))}
-              </div>
+              <span className="sheet-label">Appearance, Sound &amp; Haptics</span>
+              <QuickToggles
+                theme={theme}
+                soundOn={soundOn}
+                hapticOn={hapticOn}
+                onToggleTheme={() => onChangeTheme(theme === 'dark' ? 'light' : 'dark')}
+                onToggleSound={() => onChangeSound(!soundOn)}
+                onToggleHaptic={() => onChangeHaptic(!hapticOn)}
+              />
             </div>
           </div>
 
@@ -130,36 +124,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {v === 'easy' ? 'Easy' : v === 'med' ? 'Med' : 'Hard'}
                   </button>
                 ))}
-              </div>
-            </div>
-
-            <div>
-              <span className="sheet-label">Appearance &amp; Sound</span>
-              <div className="flex gap-2">
-                <div className="seg flex-1">
-                  {(['light', 'dark'] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      className={theme === v ? 'on' : ''}
-                      onClick={() => onChangeTheme(v)}
-                    >
-                      {v === 'light' ? 'Light' : 'Dark'}
-                    </button>
-                  ))}
-                </div>
-                <div className="seg flex-1">
-                  {(['On', 'Off'] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      className={(soundOn ? 'On' : 'Off') === v ? 'on' : ''}
-                      onClick={() => onChangeSound(v === 'On')}
-                    >
-                      {v === 'On' ? 'Sound On' : 'Muted'}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
 

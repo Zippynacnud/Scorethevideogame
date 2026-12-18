@@ -155,6 +155,75 @@ function combos(hand, role) {
   return cs.sort((a, b) => b.v - a.v);
 }
 
+// src/game/modifiers.ts
+var SPEED_LABELS = ["Normal", "Fast", "Faster", "Slower", "Slow"];
+var ROLL_FACTORS = [1, 0.5, 0.75, 1.375, 1.875];
+var FLOP_TYPES = ["cards", "runs", "cards/runs"];
+var FLOP_SECS = [2, 3, 5, 8, 12];
+var SUBS_EVERY = [25, 50, 75, 100];
+var SUBS_SECS = [5, 10, 15, 20, 25];
+var DEFAULT_MODIFIERS = {
+  blitz: false,
+  scout: false,
+  burst: false,
+  greed: false,
+  flop: false,
+  subs: false,
+  rspeedIdx: 0,
+  coolIdx: 0,
+  flopType: 0,
+  flopSecsIdx: 2,
+  subsEveryIdx: 0,
+  subsSecsIdx: 1
+};
+var IMPLEMENTED = /* @__PURE__ */ new Set(["blitz", "scout", "burst", "rspeed"]);
+var MOD_DEFS = [
+  { key: "blitz", name: "Blitz", desc: "Runs twice as likely" },
+  { key: "scout", name: "Scout", desc: "Cards twice as likely" },
+  { key: "burst", name: "Burst", desc: "Run becomes 1 or 2 spaces" },
+  { key: "greed", name: "Greed", desc: "Card becomes draw 2, then discard 2" },
+  { key: "flop", name: "Flop", desc: "Every 5 {type} in a row, block opponents for {secs} seconds" },
+  { key: "subs", name: "Subs", desc: "Every {every} rolls, teammates trade cards for {secs} seconds" },
+  { key: "rspeed", name: "Roll speed", desc: "Adjust roll speed" },
+  { key: "cool", name: "Cooldown", desc: "Adjust cooldown length" }
+];
+var int = (v, len, fallback) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < len ? v : fallback;
+function sanitizeModifiers(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const d = DEFAULT_MODIFIERS;
+  const on = (k) => IMPLEMENTED.has(k) && r[k] === true;
+  const m = {
+    blitz: on("blitz"),
+    scout: on("scout"),
+    burst: on("burst"),
+    greed: on("greed"),
+    flop: on("flop"),
+    subs: on("subs"),
+    rspeedIdx: IMPLEMENTED.has("rspeed") ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
+    coolIdx: IMPLEMENTED.has("cool") ? int(r.coolIdx, SPEED_LABELS.length, 0) : 0,
+    flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
+    flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),
+    subsEveryIdx: int(r.subsEveryIdx, SUBS_EVERY.length, d.subsEveryIdx),
+    subsSecsIdx: int(r.subsSecsIdx, SUBS_SECS.length, d.subsSecsIdx)
+  };
+  if (m.blitz && m.scout) m.scout = false;
+  return m;
+}
+function isModOn(m, k) {
+  if (k === "rspeed") return m.rspeedIdx !== 0;
+  if (k === "cool") return m.coolIdx !== 0;
+  return m[k];
+}
+function activeModNames(m) {
+  return MOD_DEFS.filter((d) => isModOn(m, d.key)).map((d) => d.name);
+}
+function pRun(m) {
+  return m.blitz ? 2 / 3 : m.scout ? 1 / 3 : 0.5;
+}
+function rollFactor(m) {
+  return ROLL_FACTORS[m?.rspeedIdx ?? 0] ?? 1;
+}
+
 // src/game/random.ts
 function shuffle(a) {
   for (let i = a.length - 1; i > 0; i--) {
@@ -168,10 +237,10 @@ function shuffle(a) {
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
-function coinFlip() {
+function coinFlip(pRun2 = 0.5) {
   const a = new Uint32Array(1);
   globalThis.crypto.getRandomValues(a);
-  return a[0] / 4294967296 < 0.5 ? "RUN" : "CARD";
+  return a[0] / 4294967296 < pRun2 ? "RUN" : "CARD";
 }
 
 // src/game/match/bots.ts
@@ -275,6 +344,8 @@ var Piles = class {
     this.onHalftime = onHalftime;
     this.piles = split ? { B: { deck: deck.slice(0, 50), disc: [] }, T: { deck: deck.slice(50), disc: [] } } : { A: { deck, disc: [] } };
   }
+  split;
+  onHalftime;
   piles;
   pileFor(team) {
     return this.split ? this.piles[team] : this.piles.A;
@@ -314,7 +385,7 @@ var Piles = class {
 };
 
 // src/game/match/MatchEngine.ts
-var CHALLENGE_TIMER_MS = 1e4;
+var CHALLENGE_TIMER_MS = 12e3;
 var LIVE_HINT_DELAY_MS = 6e3;
 var OFFLINE_PROMPT_FALLBACK_MS = 2e3;
 var MatchEngine = class {
@@ -325,6 +396,7 @@ var MatchEngine = class {
   emitQueued = false;
   host;
   rollMs;
+  mods = DEFAULT_MODIFIERS;
   timeScale;
   // Match state
   gid = 0;
@@ -464,6 +536,7 @@ var MatchEngine = class {
       hostId,
       live: this.pace === "Live",
       dif: this.dif,
+      mods: this.mods,
       over: this.over,
       winnerTeam: this.winnerTeam,
       winnerId: this.winnerId,
@@ -949,8 +1022,13 @@ var MatchEngine = class {
       this.emit();
     });
   }
+  /** Spaces a coin RUN moves: 1, or up to 2 with Burst. */
+  coinRunRange() {
+    return this.mods.burst ? 2 : 1;
+  }
   async spinCoin(w, g) {
-    const out = coinFlip();
+    const out = coinFlip(pRun(this.mods));
+    const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ["#7ed957", "#ff3131", "#fddc5c", "#38b6ff"];
     if (isHuman) {
@@ -965,14 +1043,14 @@ var MatchEngine = class {
     }
     const steps = [0, 0.11, 0.27, 0.51, 0.84];
     for (let i = 0; i < steps.length; i++) {
-      const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * this.rollMs);
+      const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * rollMs);
       await this.sleep(waitMs, g);
       if (this.busy[w] || this.over) break;
       for (const id of this.humanIds()) {
         if (id !== w) this.host.chipFlash(id, { playerId: w, color: cols[i % 4], durationMs: 140 });
       }
     }
-    const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * this.rollMs));
+    const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * rollMs));
     await this.sleep(remaining, g);
     const endColor = out === "RUN" ? "#5ec164" : "#ff3131";
     for (const id of this.humanIds()) {
@@ -1436,7 +1514,7 @@ var MatchEngine = class {
     if (this.busy[w] || this.over) return;
     await this.sleep(210, g);
     if (this.busy[w] || this.over) return;
-    if (out === "RUN") await this.moveFlow(w, 1, false, g);
+    if (out === "RUN") await this.moveFlow(w, this.coinRunRange(), false, g);
     else await this.cardFlow(w, g);
   }
   async tradeFlow(w, g) {
@@ -1608,7 +1686,7 @@ var MatchEngine = class {
       }
       const out = await this.spinCoin(w, g);
       await this.sleep(260, g);
-      if (out === "RUN") await this.moveFlow(w, 1, false, g);
+      if (out === "RUN") await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
       return;
     }
@@ -1666,7 +1744,7 @@ var MatchEngine = class {
       if (this.busy[w] || this.over) return;
       await this.sleep(200, g);
       if (this.busy[w] || this.over) return;
-      if (out === "RUN") await this.moveFlow(w, 1, false, g);
+      if (out === "RUN") await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
     }
     if (!this.busy[w] && !this.over) this.drawUp(w);
@@ -1693,6 +1771,7 @@ var MatchEngine = class {
     this.active = true;
     this.pace = cfg.pace;
     this.dif = cfg.dif;
+    this.mods = sanitizeModifiers(cfg.mods);
     this.paused = false;
     this.over = false;
     this.winnerTeam = null;
@@ -1757,6 +1836,10 @@ var MatchEngine = class {
     }
     this.turnPlayerId = this.order[0];
     this.emit();
+    const modNames = activeModNames(this.mods);
+    if (modNames.length) {
+      for (const id of this.humanIds()) this.host.toast(id, `Modifiers: ${modNames.join(" \xB7 ")}`);
+    }
     if (this.pace === "Live") {
       for (const id of this.order) this.runLiveLoop(g, id);
     } else {
@@ -1809,7 +1892,8 @@ function parseClientMessage(raw) {
     case "lobby:setConfig": {
       const pace = m.pace === "Live" || m.pace === "Turns" ? m.pace : void 0;
       const dif = m.dif === "easy" || m.dif === "med" || m.dif === "hard" ? m.dif : void 0;
-      return { type: m.type, pace, dif };
+      const mods = m.mods && typeof m.mods === "object" ? sanitizeModifiers(m.mods) : void 0;
+      return { type: m.type, pace, dif, mods };
     }
     case "game:dockPick":
       return isStr(m.promptId) && isStr(m.value) ? { type: m.type, promptId: m.promptId, value: m.value } : null;
@@ -1850,6 +1934,7 @@ var GameRoom = class {
   hostId;
   pace = "Live";
   dif = "med";
+  mods = DEFAULT_MODIFIERS;
   started = false;
   slots = [];
   humanSeq = 0;
@@ -1985,6 +2070,7 @@ var GameRoom = class {
       hostId: this.hostId,
       pace: this.pace,
       dif: this.dif,
+      mods: this.mods,
       players,
       started: this.started
     };
@@ -2232,6 +2318,7 @@ var GameRoom = class {
         if (this.started || playerId !== this.hostId) return;
         if (msg.pace === "Live" || msg.pace === "Turns") this.pace = msg.pace;
         if (msg.dif === "easy" || msg.dif === "med" || msg.dif === "hard") this.dif = msg.dif;
+        if (msg.mods) this.mods = sanitizeModifiers(msg.mods);
         this.broadcastLobby();
         return;
       }
@@ -2272,7 +2359,8 @@ var GameRoom = class {
     this.engine.start({
       players: this.slots.map((s) => ({ id: s.id, team: s.team, human: s.human, name: s.name, color: s.color })),
       pace: this.pace,
-      dif: this.dif
+      dif: this.dif,
+      mods: this.mods
     });
   }
 };
@@ -2286,6 +2374,7 @@ var RoomManager = class {
   constructor(limits = DEFAULT_LIMITS) {
     this.limits = limits;
   }
+  limits;
   rooms = /* @__PURE__ */ new Map();
   socketPlayer = /* @__PURE__ */ new WeakMap();
   socketsByIp = /* @__PURE__ */ new Map();

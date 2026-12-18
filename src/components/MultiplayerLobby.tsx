@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Bot, Check, Copy, Moon, Plus, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
+import { activeModNames, type Modifiers } from '../game/modifiers';
 import type { RoomLobbyState } from '../game/mpTypes';
 import type { Difficulty, Pace, Team, ThemeMode } from '../game/types';
 import { ColorPicker } from './ColorPicker';
+import { ModifiersModal } from './ModifiersModal';
 
 interface MultiplayerLobbyProps {
   lobby: RoomLobbyState;
@@ -18,7 +20,7 @@ interface MultiplayerLobbyProps {
   onSetColor: (color: string) => void;
   onAddCpu: (team: Team) => void;
   onRemoveCpu: (cpuId: string) => void;
-  onSetConfig: (cfg: { pace?: Pace; dif?: Difficulty }) => void;
+  onSetConfig: (cfg: { pace?: Pace; dif?: Difficulty; mods?: Modifiers }) => void;
   onStart: () => void;
   onLeave: () => void;
   onToggleTheme: () => void;
@@ -47,6 +49,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onToggleHaptic,
 }) => {
   const isHost = lobby.hostId === myId;
+  const [modsOpen, setModsOpen] = useState(false);
+  const modCount = activeModNames(lobby.mods).length;
   const me = lobby.players.find((p) => p.id === myId);
   const myTeam = me?.team || 'B';
   const myColor = me?.color || '#38b6ff';
@@ -272,6 +276,17 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </div>
           )}
 
+          <div>
+            <span className="sheet-label" style={{ marginTop: 2 }}>
+              Modifiers
+            </span>
+            <div className="seg">
+              <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
+                {isHost ? (modCount ? `${modCount} on · Edit` : 'Off · Edit') : modCount ? `${modCount} on · View` : 'Off'}
+              </button>
+            </div>
+          </div>
+
           {errorMsg && (
             <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
               {errorMsg}
@@ -308,6 +323,15 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           Leave Room
         </button>
       </div>
+
+      {modsOpen && (
+        <ModifiersModal
+          mods={lobby.mods}
+          readOnly={!isHost}
+          onChange={(next) => onSetConfig({ mods: next })}
+          onClose={() => setModsOpen(false)}
+        />
+      )}
     </div>
   );
 };

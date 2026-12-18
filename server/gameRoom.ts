@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { isValidPlayerColor, pickTeamColor } from '../src/game/colors.ts';
 import { MatchEngine } from '../src/game/match/MatchEngine.ts';
+import { DEFAULT_MODIFIERS, sanitizeModifiers, type Modifiers } from '../src/game/modifiers.ts';
 import type {
   ClientMessage,
   LobbyPlayer,
@@ -50,6 +51,7 @@ export class GameRoom {
   hostId: string;
   pace: Pace = 'Live';
   dif: Difficulty = 'med';
+  mods: Modifiers = DEFAULT_MODIFIERS;
   started = false;
   private slots: RoomSlot[] = [];
   private humanSeq = 0;
@@ -205,6 +207,7 @@ export class GameRoom {
       hostId: this.hostId,
       pace: this.pace,
       dif: this.dif,
+      mods: this.mods,
       players,
       started: this.started,
     };
@@ -500,6 +503,7 @@ export class GameRoom {
         if (this.started || playerId !== this.hostId) return;
         if (msg.pace === 'Live' || msg.pace === 'Turns') this.pace = msg.pace;
         if (msg.dif === 'easy' || msg.dif === 'med' || msg.dif === 'hard') this.dif = msg.dif;
+        if (msg.mods) this.mods = sanitizeModifiers(msg.mods);
         this.broadcastLobby();
         return;
       }
@@ -546,6 +550,7 @@ export class GameRoom {
       players: this.slots.map((s) => ({ id: s.id, team: s.team, human: s.human, name: s.name, color: s.color })),
       pace: this.pace,
       dif: this.dif,
+      mods: this.mods,
     });
   }
 }
