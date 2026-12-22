@@ -185,7 +185,7 @@ export default function App() {
             onHowToPlay={() => setGuideOpen(true)}
             onCreateRoom={(name) => {
               fx.ac();
-              mp.createRoom(name, playerColor);
+              mp.createRoom(name, playerColor, mods);
             }}
             onJoinRoom={(code, name) => {
               fx.ac();

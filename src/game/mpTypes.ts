@@ -44,6 +44,28 @@ export interface MatchPublicState {
   trophies: Record<string, number>;
 }
 
+/** What a Subs participant sees: their teammate's whole hand, both offers, and who has marked what. */
+export interface SubsView {
+  windowId: number;
+  leftMs: number;
+  totalMs: number;
+  mateId: string;
+  mateName: string;
+  mateHand: Card[];
+  /** Card ids from my own hand that I'm offering. */
+  myOffer: number[];
+  /** Card ids from my teammate's hand that they're offering. */
+  mateOffer: number[];
+  /** Cards in my teammate's hand that I'd like to get. */
+  myWant: number[];
+  /** Cards in my hand that my teammate would like to get. */
+  mateWant: number[];
+  ready: boolean;
+  mateReady: boolean;
+  canReady: boolean;
+  note?: string;
+}
+
 export interface PlayerPrivateState {
   myId: string;
   myTeam: Team;
@@ -59,10 +81,12 @@ export interface PlayerPrivateState {
     fromName?: string;
   };
   idle: boolean;
+  /** Set only during a Subs window, and only for the two teammates swapping. */
+  subs: SubsView | null;
 }
 
 export type ClientMessage =
-  | { type: 'room:create'; name: string; color?: string }
+  | { type: 'room:create'; name: string; color?: string; mods?: Modifiers }
   | { type: 'room:join'; code: string; name: string; token?: string; color?: string }
   | { type: 'room:leave' }
   | { type: 'lobby:switchTeam'; team: Team }
@@ -78,7 +102,10 @@ export type ClientMessage =
   | { type: 'game:cardPick'; promptId: string; cardIds: number[] }
   | { type: 'game:playRunCard'; cardId?: number }
   | { type: 'game:tradeRequest' }
-  | { type: 'game:tradeRespond'; promptId: string; accept: boolean; cardIds: number[] };
+  | { type: 'game:tradeRespond'; promptId: string; accept: boolean; cardIds: number[] }
+  | { type: 'game:subsOffer'; cardIds: number[] }
+  | { type: 'game:subsWant'; cardIds: number[] }
+  | { type: 'game:subsReady'; ready: boolean };
 
 export type MatchSound =
   | 'move'

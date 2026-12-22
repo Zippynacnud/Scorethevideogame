@@ -791,7 +791,7 @@ button {
 .hand-row {
   grid-area: hand;
   --cd-h: clamp(46px, 12.2dvh, 78px);
-  --cd-w: min(calc(var(--cd-h) * 0.718), calc((100cqi - 24px) / 5));
+  --cd-w: min(calc(var(--cd-h) * 0.718), calc((100cqi - 24px) / var(--hand-n, 5)));
   container-type: inline-size;
   width: 100%;
   display: flex;
@@ -1522,7 +1522,7 @@ button {
 
   .game-shell .hand-row {
     --cd-h: clamp(44px, 19.5dvh, 80px);
-    --cd-w: min(calc(var(--cd-h) * 0.718), calc((100cqi - 24px) / 5));
+    --cd-w: min(calc(var(--cd-h) * 0.718), calc((100cqi - 24px) / var(--hand-n, 5)));
     height: calc(var(--cd-h) + clamp(5px, 1.8dvh, 12px));
     padding-top: clamp(5px, 1.8dvh, 12px);
   }
@@ -1853,12 +1853,32 @@ button {
   background: color-mix(in srgb, var(--green) 16%, var(--bg));
 }
 
-.mcard:disabled {
+.mcard {
+  cursor: pointer;
+}
+
+.mcard.dis {
   cursor: default;
 }
 
-.mcard:disabled:not(.on) {
+.mcard.dis:not(.on) {
   opacity: 0.55;
+}
+
+.mcard .md strong {
+  color: var(--ink);
+}
+
+.mblank {
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 8px;
+  border: 2px dashed var(--ink2);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 800;
+  min-height: 24px;
 }
 
 .mcard .mn {
@@ -1933,4 +1953,172 @@ button {
   border: 2px solid var(--line);
   background: var(--bg);
   color: var(--ink);
+}
+
+/* Subs: the swap table laid over the board */
+.cd.want::after {
+  content: '★';
+  position: absolute;
+  top: 1px;
+  right: 3px;
+  font-size: 15px;
+  line-height: 1;
+  color: #f5b301;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.cd.want {
+  box-shadow: 0 0 0 2px #f5b301, 0 2px 6px rgba(40, 50, 80, 0.18);
+}
+
+.subs-panel {
+  grid-area: board;
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 6px;
+  pointer-events: none;
+}
+
+.subs-card {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 18px;
+  border: 2px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 93%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.12s;
+}
+
+.subs-panel.peek .subs-card {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.subs-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 800;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.subs-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.subs-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  transition: width 0.1s linear;
+}
+
+.subs-label,
+.subs-line {
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+  color: var(--ink2);
+}
+
+.subs-hint {
+  min-height: 2.6em;
+}
+
+.subs-mate {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  padding-top: 6px;
+}
+
+.subs-mate .cd.sel {
+  transform: translateY(-6px);
+}
+
+.subs-ready {
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.subs-peek {
+  pointer-events: auto;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Keep the Subs panel inside the board area on short screens */
+.subs-card {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+@media (max-height: 720px) {
+  .subs-card {
+    gap: 5px;
+    padding: 8px 10px;
+  }
+
+  .subs-hint {
+    min-height: 0;
+  }
+
+  .subs-ready {
+    min-height: 38px;
+    font-size: 15px;
+  }
+}
+
+/* Portals: a hop vanishes and reappears at the twin tile instead of sliding across the board */
+.pc.warp {
+  transition: opacity 0.2s;
+}
+
+.pc.warp .pc-in {
+  animation: pc-warp 0.45s ease-out;
+}
+
+@keyframes pc-warp {
+  0% {
+    transform: scale(0.15);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc.warp .pc-in {
+    animation: none;
+  }
 }

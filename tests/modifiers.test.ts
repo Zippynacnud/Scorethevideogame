@@ -5,6 +5,7 @@ import { hexDist } from '../src/game/board.ts';
 import {
   DEFAULT_MODIFIERS,
   activeModNames,
+  flopCounts,
   pRun,
   rollFactor,
   sanitizeModifiers,
@@ -15,16 +16,17 @@ import { coinFlip } from '../src/game/random.ts';
 import { RoomManager } from '../server/gameRoom.ts';
 import { parseClientMessage } from '../server/validate.ts';
 
-test('sanitizeModifiers turns junk into a valid config and keeps unbuilt modifiers off', () => {
+test('sanitizeModifiers turns junk into a valid config', () => {
   assert.deepEqual(sanitizeModifiers(undefined), DEFAULT_MODIFIERS);
   assert.deepEqual(sanitizeModifiers('nope'), DEFAULT_MODIFIERS);
-  const m = sanitizeModifiers({ blitz: true, greed: true, flop: true, subs: true, coolIdx: 3, rspeedIdx: 99, burst: 'yes' });
+  const m = sanitizeModifiers({ blitz: true, greed: true, flop: true, subs: true, portals: true, rspeedIdx: 99, burst: 'yes' });
   assert.equal(m.blitz, true);
   assert.equal(m.burst, false, 'only real booleans count');
-  assert.equal(m.greed, false, 'not built yet');
-  assert.equal(m.flop, false);
-  assert.equal(m.subs, false);
-  assert.equal(m.coolIdx, 0, 'not built yet');
+  assert.equal(m.greed, true);
+  assert.equal(m.portals, true);
+  assert.equal(m.flop, true);
+  assert.equal(m.subs, true);
+  assert.equal(sanitizeModifiers({ flopType: 9, subsEveryIdx: -1, subsSecsIdx: 1.5 }).flopType, 0, 'bad indices fall back');
   assert.equal(m.rspeedIdx, 0, 'out-of-range index falls back');
 });
 
@@ -64,9 +66,9 @@ test('coin flips follow Blitz (2/3 runs) and Scout (1/3 runs)', () => {
 });
 
 test('the server accepts modifier config in setConfig and sanitizes it', () => {
-  const ok = parseClientMessage({ type: 'lobby:setConfig', mods: { blitz: true, flop: true, rspeedIdx: 2 } }) as any;
+  const ok = parseClientMessage({ type: 'lobby:setConfig', mods: { blitz: true, scout: true, rspeedIdx: 2 } }) as any;
   assert.equal(ok.mods.blitz, true);
-  assert.equal(ok.mods.flop, false);
+  assert.equal(ok.mods.scout, false, 'Blitz and Scout cannot both be on');
   assert.equal(ok.mods.rspeedIdx, 2);
   assert.equal((parseClientMessage({ type: 'lobby:setConfig', pace: 'Live' }) as any).mods, undefined);
   assert.equal((parseClientMessage({ type: 'lobby:setConfig', mods: 'x' }) as any).mods, undefined);
@@ -103,13 +105,15 @@ async function humanRunRanges(mods: Parameters<typeof sanitizeModifiers>[0]) {
     } else if (s.tilePromptId && s.legalMoves.length) {
       const from = engine.publicState().pos['h0'];
       dists.push(Math.max(...s.legalMoves.map((k) => hexDist(from, k))));
-      engine.handle('h0', { type: 'game:tilePick', promptId: s.tilePromptId, tileKey: s.legalMoves[0] });
+      // Wander randomly so we don't get stuck in one corner of the board.
+      const pick = s.legalMoves[Math.floor(Math.random() * s.legalMoves.length)];
+      engine.handle('h0', { type: 'game:tilePick', promptId: s.tilePromptId, tileKey: pick });
     } else if (s.dock.kind === 'message' && s.dock.promptId && s.dock.buttons?.length) {
       const flip = s.dock.buttons.find((b) => b.value === 'f') ?? s.dock.buttons[0];
       engine.handle('h0', { type: 'game:dockPick', promptId: s.dock.promptId, value: flip.value });
     }
   }, 5);
-  while (dists.length < 12 && Date.now() - t0 < 15000 && !engine.isOver) await new Promise((r) => setTimeout(r, 20));
+  while (dists.length < 20 && Date.now() - t0 < 15000 && !engine.isOver) await new Promise((r) => setTimeout(r, 20));
   clearInterval(iv);
   const pub = engine.publicState();
   engine.stop();
@@ -196,4 +200,169 @@ test('only the host can set modifiers, guests see them, and they reach the match
   host.say({ type: 'lobby:setConfig', mods: { blitz: true } });
   assert.equal(guest.last('game:state').match.mods.blitz, false, 'locked once the match has started');
   [...((mgr as any).rooms as Map<string, any>).values()][0].engine.stop();
+});
+
+function quietHost(hostId: string): MatchHost {
+  return {
+    isConnected: () => true,
+    stateChanged: () => {},
+    meta: () => ({ code: 'T', hostId }),
+    sound: () => {},
+    toast: () => {},
+    chipFlash: () => {},
+    confetti: () => {},
+  };
+}
+
+/** A human who flips and discards whatever comes up, recording hand sizes at each step. */
+async function humanHandSizes(mods: Parameters<typeof sanitizeModifiers>[0]) {
+  const engine = new MatchEngine(quietHost('h0'), { timeScale: 0.003, rollMs: 1 });
+  engine.start({
+    players: [
+      { id: 'h0', team: 'B', human: true, name: 'Me', color: '#38b6ff' },
+      { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+    ],
+    pace: 'Turns',
+    dif: 'easy',
+    mods: sanitizeModifiers(mods),
+  });
+  const atDiscard: number[] = [];
+  const atFlip: number[] = [];
+  const subs: string[] = [];
+  const t0 = Date.now();
+  const iv = setInterval(() => {
+    const s = engine.privateState('h0');
+    const pm = s.pickMode;
+    if (pm?.kind === 'discard') {
+      atDiscard.push(s.hand.length);
+      subs.push(s.dock.kind === 'message' ? String(s.dock.sub) : '');
+      engine.handle('h0', { type: 'game:cardPick', promptId: pm.promptId, cardIds: [s.hand[0].id] });
+    } else if (s.tilePromptId && s.legalMoves.length) {
+      engine.handle('h0', { type: 'game:tilePick', promptId: s.tilePromptId, tileKey: s.legalMoves[0] });
+    } else if (s.dock.kind === 'message' && s.dock.promptId && s.dock.buttons?.length) {
+      const flipBtn = s.dock.buttons.find((b) => b.value === 'f');
+      if (flipBtn) atFlip.push(s.hand.length); // other prompts (challenge reactions) can have fewer cards
+      const flip = flipBtn ?? s.dock.buttons[0];
+      engine.handle('h0', { type: 'game:dockPick', promptId: s.dock.promptId, value: flip.value });
+    }
+  }, 5);
+  while (atDiscard.length < 8 && Date.now() - t0 < 15000 && !engine.isOver) await new Promise((r) => setTimeout(r, 20));
+  clearInterval(iv);
+  engine.stop();
+  return { atDiscard, atFlip, subs };
+}
+
+test('Greed: a Card draws 2, then you discard 2, ending back at 5 cards', async () => {
+  const greed = await humanHandSizes({ scout: true, greed: true });
+  assert.ok(greed.atDiscard.length >= 8, 'got several discard prompts');
+  assert.ok(greed.atDiscard.includes(7), 'first discard is from 7 cards (5 + 2 drawn)');
+  assert.ok(greed.atDiscard.includes(6), 'second discard is from 6 cards');
+  assert.ok(greed.subs.some((t) => t.includes('1 of 2')) && greed.subs.some((t) => t.includes('2 of 2')));
+  assert.ok(greed.atFlip.length > 0 && greed.atFlip.every((n) => n === 5), 'back to 5 before every flip');
+
+  const plain = await humanHandSizes({ scout: true });
+  assert.ok(plain.atDiscard.length >= 8);
+  assert.ok(plain.atDiscard.every((n) => n === 6), 'without Greed you discard 1 from 6');
+  assert.ok(plain.atFlip.every((n) => n === 5));
+});
+
+test('Greed, Flop, Subs and Portals do not stop a Turns-pace match from finishing', async () => {
+  const engine = new MatchEngine(quietHost('b0'), { timeScale: 0.002, rollMs: 1 });
+  engine.start({
+    players: [
+      { id: 'b0', team: 'B', human: false, name: 'CPU', color: '#38b6ff' },
+      { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+    ],
+    pace: 'Turns',
+    dif: 'med',
+    mods: sanitizeModifiers({ portals: true, greed: true, flop: true, subs: true, scout: true }),
+  });
+  const t0 = Date.now();
+  while (!engine.isOver && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(engine.isOver, 'the match still finishes');
+  engine.stop();
+});
+
+test('a room can be created with modifiers already chosen', () => {
+  const mgr = new RoomManager({ maxRooms: 50, maxSocketsPerIp: 50, maxCreatesPerWindow: 50, createWindowMs: 60_000 });
+  const host = new FakeWs();
+  mgr.handleConnection(host as any, '3.3.3.3');
+  host.say({ type: 'room:create', name: 'Host', mods: { burst: true, greed: true, blitz: true, scout: true } });
+  const lobby = host.last('room:joined').lobby;
+  assert.equal(lobby.mods.burst, true);
+  assert.equal(lobby.mods.greed, true);
+  assert.equal(lobby.mods.scout, false, 'bad combinations are cleaned up on the server too');
+  const bad = parseClientMessage({ type: 'room:create', name: 'x', mods: 'nope' }) as any;
+  assert.equal(bad.mods, undefined);
+});
+
+test('flopCounts follows the chosen streak type', () => {
+  const cards = sanitizeModifiers({ flop: true, flopType: 0 });
+  const runs = sanitizeModifiers({ flop: true, flopType: 1 });
+  const both = sanitizeModifiers({ flop: true, flopType: 2 });
+  assert.deepEqual([flopCounts(cards, 'CARD'), flopCounts(cards, 'RUN')], [true, false]);
+  assert.deepEqual([flopCounts(runs, 'CARD'), flopCounts(runs, 'RUN')], [false, true]);
+  assert.deepEqual([flopCounts(both, 'CARD'), flopCounts(both, 'RUN')], [true, true]);
+});
+
+test('Flop: five in a row blocks the other team, and blocked players do not flip', async () => {
+  const events: { id: string; at: number; real: number }[] = [];
+  const flips: { id: string; at: number }[] = [];
+  // A quick CPU match can end before anyone strings five together, so keep playing fresh matches until a block happens.
+  for (let attempt = 0; attempt < 8 && events.length === 0; attempt++) {
+    const engine = new MatchEngine(quietHost('b0'), { timeScale: 0.02, rollMs: 1 });
+    const e: any = engine;
+    const origBlock = e.blockPlayer.bind(engine);
+    e.blockPlayer = (id: string, ms: number, g: number) => {
+      events.push({ id, at: Date.now(), real: ms * 0.02 });
+      return origBlock(id, ms, g);
+    };
+    const origSpin = e.spinCoin.bind(engine);
+    e.spinCoin = (w: string, ...rest: unknown[]) => {
+      flips.push({ id: w, at: Date.now() });
+      return origSpin(w, ...rest);
+    };
+    engine.start({
+      players: [
+        { id: 'b0', team: 'B', human: false, name: 'CPU', color: '#38b6ff' },
+        { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+      ],
+      pace: 'Live',
+      dif: 'med',
+      mods: sanitizeModifiers({ flop: true, flopType: 2, flopSecsIdx: 4, blitz: true }),
+    });
+    const t0 = Date.now();
+    while (events.length < 3 && !engine.isOver && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 20));
+    engine.stop();
+  }
+  assert.ok(events.length >= 1, 'a streak of five blocked someone');
+  for (const ev of events) {
+    const bad = flips.filter((f) => f.id === ev.id && f.at > ev.at + 15 && f.at < ev.at + ev.real - 40);
+    assert.equal(bad.length, 0, `${ev.id} flipped while blocked`);
+  }
+  assert.ok(events.every((ev) => ev.id === 'b0' || ev.id === 't0'));
+});
+
+test('Flop: a human waiting at the flip prompt is moved to a Blocked screen, then released', async () => {
+  const engine = new MatchEngine(quietHost('h0'), { timeScale: 0.05, rollMs: 1 });
+  engine.start({
+    players: [
+      { id: 'h0', team: 'B', human: true, name: 'Me', color: '#38b6ff' },
+      { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+    ],
+    pace: 'Live',
+    dif: 'easy',
+    mods: sanitizeModifiers({ flop: true }),
+  });
+  const wait = async (cond: () => boolean, ms = 3000) => {
+    const t0 = Date.now();
+    while (!cond() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 10));
+    return cond();
+  };
+  assert.ok(await wait(() => engine.privateState('h0').idle), 'human reaches the flip prompt');
+  (engine as any).blockPlayer('h0', 3000, (engine as any).gid);
+  assert.ok(await wait(() => engine.privateState('h0').dock.kind === 'message' && (engine.privateState('h0').dock as any).big === 'Blocked'));
+  assert.equal(engine.privateState('h0').idle, false, 'blocked player cannot flip or play Run cards');
+  assert.ok(await wait(() => engine.privateState('h0').idle, 3000), 'released after the block runs out');
+  engine.stop();
 });

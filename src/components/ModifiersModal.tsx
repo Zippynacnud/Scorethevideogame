@@ -7,7 +7,7 @@ import {
   Copy,
   Eye,
   Gauge,
-  Hourglass,
+  Orbit,
   Timer,
   Zap,
   type LucideIcon,
@@ -17,11 +17,13 @@ import {
   FLOP_SECS,
   FLOP_TYPES,
   IMPLEMENTED,
+  LIVE_ONLY,
   MOD_DEFS,
   SPEED_LABELS,
   SUBS_EVERY,
   SUBS_SECS,
   isModOn,
+  sanitizeModifiers,
   toggleModifier,
   type ModKey,
   type Modifiers,
@@ -35,7 +37,7 @@ const ICONS: Record<ModKey, LucideIcon> = {
   flop: Timer,
   subs: ArrowLeftRight,
   rspeed: Gauge,
-  cool: Hourglass,
+  portals: Orbit,
 };
 
 const PER_PAGE = 4;
@@ -45,27 +47,65 @@ interface ModifiersModalProps {
   /** Omit (or set readOnly) to just show what's on, e.g. for guests in an online lobby. */
   onChange?: (next: Modifiers) => void;
   readOnly?: boolean;
+  /** The room's pace. In Turns, modifiers that need real-time flipping are switched off. */
+  live?: boolean;
   onClose: () => void;
 }
 
-function describe(key: ModKey, desc: string, m: Modifiers): string {
-  if (key === 'flop') {
-    return desc.replace('{type}', FLOP_TYPES[m.flopType]).replace('{secs}', String(FLOP_SECS[m.flopSecsIdx]));
-  }
-  if (key === 'subs') {
-    return desc.replace('{every}', String(SUBS_EVERY[m.subsEveryIdx])).replace('{secs}', String(SUBS_SECS[m.subsSecsIdx]));
-  }
-  return desc;
+type BlankKey = 'flopType' | 'flopSecsIdx' | 'subsEveryIdx' | 'subsSecsIdx';
+
+const BLANK_LENS: Record<BlankKey, number> = {
+  flopType: FLOP_TYPES.length,
+  flopSecsIdx: FLOP_SECS.length,
+  subsEveryIdx: SUBS_EVERY.length,
+  subsSecsIdx: SUBS_SECS.length,
+};
+
+/** Description text split into plain text and tappable blanks. */
+function describe(
+  key: ModKey,
+  desc: string,
+  m: Modifiers,
+  onBlank: ((k: BlankKey) => void) | null
+): React.ReactNode[] {
+  const fill: Record<string, [BlankKey, string]> = {
+    '{type}': ['flopType', FLOP_TYPES[m.flopType]],
+    '{secs}':
+      key === 'flop'
+        ? ['flopSecsIdx', String(FLOP_SECS[m.flopSecsIdx])]
+        : ['subsSecsIdx', String(SUBS_SECS[m.subsSecsIdx])],
+    '{every}': ['subsEveryIdx', String(SUBS_EVERY[m.subsEveryIdx])],
+  };
+  return desc.split(/(\{type\}|\{secs\}|\{every\})/).map((part, i) => {
+    const f = fill[part];
+    if (!f) return part;
+    const [bk, label] = f;
+    return onBlank ? (
+      <button
+        key={i}
+        type="button"
+        className="mblank"
+        onClick={(e) => {
+          e.stopPropagation();
+          onBlank(bk);
+        }}
+      >
+        {label}
+      </button>
+    ) : (
+      <strong key={i}>{label}</strong>
+    );
+  });
 }
 
-function badge(key: ModKey, m: Modifiers, soon: boolean): string {
+function badge(key: ModKey, m: Modifiers, soon: boolean, turnsOnly: boolean): string {
   if (soon) return 'Coming soon';
+  if (turnsOnly) return 'Live only';
   if (key === 'rspeed') return SPEED_LABELS[m.rspeedIdx];
-  if (key === 'cool') return SPEED_LABELS[m.coolIdx];
   return isModOn(m, key) ? 'On' : 'Off';
 }
 
-export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, readOnly = false, onClose }) => {
+export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, readOnly = false, live = true, onClose }) => {
   const [page, setPage] = useState(0);
   const pages = Math.ceil(MOD_DEFS.length / PER_PAGE);
   const editable = !readOnly && !!onChange;
@@ -89,21 +129,35 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
           {visible.map((d) => {
             const Icon = ICONS[d.key];
             const soon = !IMPLEMENTED.has(d.key);
-            const on = isModOn(mods, d.key);
+            const turnsOnly = !live && LIVE_ONLY.has(d.key);
+            const on = isModOn(mods, d.key) && !turnsOnly;
+            const inactive = soon || turnsOnly || !editable;
+            const toggle = () => {
+              if (!inactive) onChange?.(toggleModifier(mods, d.key));
+            };
+            const cycleBlank = (bk: BlankKey) =>
+              onChange?.(sanitizeModifiers({ ...mods, [bk]: (mods[bk] + 1) % BLANK_LENS[bk] }));
             return (
-              <button
+              <div
                 key={d.key}
-                type="button"
-                className={`mcard${on ? ' on' : ''}`}
+                role="button"
+                tabIndex={inactive ? -1 : 0}
+                className={`mcard${on ? ' on' : ''}${inactive ? ' dis' : ''}`}
                 aria-pressed={on}
-                disabled={soon || !editable}
-                onClick={() => onChange?.(toggleModifier(mods, d.key))}
+                aria-disabled={inactive}
+                onClick={toggle}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggle();
+                  }
+                }}
               >
                 <Icon size={28} aria-hidden />
                 <span className="mn">{d.name}</span>
-                <span className="md">{describe(d.key, d.desc, mods)}</span>
-                <span className="mt">{badge(d.key, mods, soon)}</span>
-              </button>
+                <span className="md">{describe(d.key, d.desc, mods, inactive ? null : cycleBlank)}</span>
+                <span className="mt">{badge(d.key, mods, soon, turnsOnly)}</span>
+              </div>
             );
           })}
         </div>

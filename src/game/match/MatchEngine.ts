@@ -8,8 +8,20 @@ import type {
   PlayerPrivateState,
   ServerDockView,
 } from '../mpTypes.ts';
-import { DEFAULT_MODIFIERS, activeModNames, pRun, rollFactor, sanitizeModifiers, type Modifiers } from '../modifiers.ts';
+import {
+  DEFAULT_MODIFIERS,
+  FLOP_SECS,
+  FLOP_STREAK,
+  SUBS_EVERY,
+  SUBS_SECS,
+  activeModNames,
+  flopCounts,
+  pRun, rollFactor,
+  sanitizeModifiers,
+  type Modifiers,
+} from '../modifiers.ts';
 import { coinFlip, pickRandom, shuffle } from '../random.ts';
+import type { SubsView } from '../mpTypes.ts';
 import type { Card, CoinOutcome, Difficulty, Pace, PlayerMeta, Role, Team } from '../types.ts';
 import { DIFFICULTY_CFG, aiPickCombo, botChooseMove, botReact, cardScore } from './bots.ts';
 import { Piles } from './piles.ts';
@@ -117,6 +129,26 @@ export class MatchEngine {
   private readonly host: MatchHost;
   private readonly rollMs: number;
   private mods: Modifiers = DEFAULT_MODIFIERS;
+  /** Flop: each player's current run of identical coin results. */
+  private flopStreak: Record<string, { type: CoinOutcome | null; count: number }> = {};
+  /** Flop: game-milliseconds of block each player has left. */
+  private blockMs: Record<string, number> = {};
+  private blockLoops = new Set<string>();
+  /** Subs: coin flips counted across all players, and the swap window's state. */
+  private rollCount = 0;
+  private subsDue = false;
+  private subsOn = false;
+  private subsLauncher = false;
+  private subsWindowId = 0;
+  private subsLeftMs = 0;
+  private subsTotalMs = 0;
+  private subsPairs: [string, string][] = [];
+  private subsOffer: Record<string, number[]> = {};
+  private subsWant: Record<string, number[]> = {};
+  private subsReady: Record<string, boolean> = {};
+  private subsNote: Record<string, string> = {};
+  /** True from the moment a player commits to an action until it finishes; Subs waits for everyone to be out of one. */
+  private inAction: Record<string, boolean> = {};
   private readonly timeScale: number;
 
   // Match state
@@ -251,7 +283,7 @@ export class MatchEngine {
     for (const id of Object.keys(this.pendingTile)) {
       const pt = this.pendingTile[id];
       if (!pt) continue;
-      const legal = getLegalMoves(id, pt.range, bp, this.order, this.pos, this.trophies, this.busy);
+      const legal = getLegalMoves(id, pt.range, bp, this.order, this.pos, this.trophies, this.busy, this.mods.portals);
       pt.legal = legal;
       this.legalMovesByPlayer[id] = legal;
       if (!legal.length) {
@@ -297,6 +329,7 @@ export class MatchEngine {
       tilePromptId: this.tilePromptIdByPlayer[id],
       dock: this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' },
       pickMode: this.pickModeByPlayer[id] || null,
+      subs: this.subsViewFor(id),
       idle: !!this.idleByPlayer[id],
     };
   }
@@ -399,7 +432,8 @@ export class MatchEngine {
           this.order,
           this.pos,
           this.trophies,
-          this.busy
+          this.busy,
+          this.mods.portals
         );
         if (!twoMoves.length) {
           this.host.toast(playerId, 'No legal moves');
@@ -414,6 +448,10 @@ export class MatchEngine {
 
       case 'game:tradeRequest': {
         if (!this.active || this.over) return;
+        if (this.subsActive()) {
+          this.host.toast(playerId, 'Trading happens during Subs');
+          return;
+        }
         if (!this.idleByPlayer[playerId] || this.busy[playerId]) {
           this.host.toast(playerId, 'Trade between moves');
           return;
@@ -440,6 +478,18 @@ export class MatchEngine {
         }
         return;
       }
+
+      case 'game:subsOffer':
+        this.subsSetOffer(playerId, msg.cardIds);
+        return;
+
+      case 'game:subsWant':
+        this.subsSetWant(playerId, msg.cardIds);
+        return;
+
+      case 'game:subsReady':
+        this.subsSetReady(playerId, msg.ready);
+        return;
 
       case 'game:tradeRespond': {
         const p = this.pendingTradeResp[playerId];
@@ -524,7 +574,8 @@ export class MatchEngine {
             this.trophies,
             this.busy,
             this.dif,
-            this.hands[playerId]
+            this.hands[playerId],
+            this.mods.portals
           )
         : null;
       t.resolve(pick);
@@ -718,13 +769,13 @@ export class MatchEngine {
     });
   }
 
-  private pickDiscardPrompt(playerId: string): Promise<Card | null> {
+  private pickDiscardPrompt(playerId: string, sub = 'You drew a card · tap one to discard'): Promise<Card | null> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
       this.dockByPlayer[playerId] = {
         kind: 'message',
         big: 'Card',
-        sub: 'You drew a card · tap one to discard',
+        sub,
         ...(this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
         tone: 'card',
       };
@@ -867,6 +918,8 @@ export class MatchEngine {
     for (const id of this.humanIds()) {
       if (id !== w) this.host.chipFlash(id, { playerId: w, color: endColor, label: out, durationMs: 1200 });
     }
+    this.recordFlop(w, out, g);
+    this.recordRoll(g);
     return out;
   }
 
@@ -1266,7 +1319,7 @@ export class MatchEngine {
       if (this.busy[w] || this.over) return;
     }
 
-    let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
+    let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
     if (!legal.length) {
       if (human) {
         this.setPlayerMsg(w, 'No moves', 'Nowhere to go');
@@ -1297,7 +1350,8 @@ export class MatchEngine {
         this.trophies,
         this.busy,
         this.dif,
-        this.hands[w]
+        this.hands[w],
+        this.mods.portals
       );
       const tg = this.order.find((q) => q !== w && this.pos[q] === to);
       if (tg) {
@@ -1306,7 +1360,7 @@ export class MatchEngine {
       if (this.busy[w] || this.over) return;
     }
 
-    legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
+    legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
     if (!to || !legal.includes(to)) return;
 
     this.pos[w] = to;
@@ -1336,22 +1390,36 @@ export class MatchEngine {
   }
 
   private async cardFlow(w: string, g: number) {
-    const c = this.drawCard(w);
-    if (!c) return;
-    this.hands[w].push(c);
+    // Greed: draw 2, then discard 2. Normally: draw 1, discard 1. Either way the hand ends back at 5.
+    const want = this.mods.greed ? 2 : 1;
+    let drawn = 0;
+    for (let i = 0; i < want; i++) {
+      const c = this.drawCard(w);
+      if (!c) break;
+      this.hands[w].push(c);
+      drawn++;
+    }
+    if (!drawn) return;
     this.emit();
 
     if (this.matchPlayers[w].human) {
       this.drawing[w] = true;
-      const picked = await this.pickDiscardPrompt(w);
-      this.drawing[w] = false;
-      if (picked && !this.busy[w] && !this.over) {
+      for (let i = 0; i < drawn; i++) {
+        const sub =
+          drawn === 1
+            ? 'You drew a card · tap one to discard'
+            : `Greed: you drew ${drawn} · tap a card to discard (${i + 1} of ${drawn})`;
+        const picked = await this.pickDiscardPrompt(w, sub);
+        if (!picked || this.busy[w] || this.over) break;
         this.useCard(w, picked, false);
       }
+      this.drawing[w] = false;
     } else {
-      const thr = this.foeHasThreat(w);
-      const worst = this.hands[w].reduce((a, b) => (cardScore(thr, b) < cardScore(thr, a) ? b : a));
-      this.useCard(w, worst);
+      for (let i = 0; i < drawn; i++) {
+        const thr = this.foeHasThreat(w);
+        const worst = this.hands[w].reduce((a, b) => (cardScore(thr, b) < cardScore(thr, a) ? b : a));
+        this.useCard(w, worst);
+      }
       await this.sleep(420, g);
     }
   }
@@ -1360,7 +1428,7 @@ export class MatchEngine {
     const thr = this.foeHasThreat(w);
     const rc = firstOfType(this.hands[w], 'run');
     const pr = Math.min(1, (thr ? 0.8 : this.trophies[w] >= 3 ? 0.7 : 0.3) * DIFFICULTY_CFG[this.dif].run);
-    const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy);
+    const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
 
     if (rc && Math.random() < pr && twoMoves.length) {
       this.useCard(w, rc);
@@ -1610,6 +1678,361 @@ export class MatchEngine {
     }
   }
 
+  /** Pull a player off the "Flip coin" prompt so their loop can notice a block or a Subs window. */
+  private interruptIdle(id: string) {
+    const pd = this.pendingDock[id];
+    if (pd && this.idleByPlayer[id]) {
+      this.clearPromptFallback(id);
+      this.pendingDock[id] = null;
+      this.idleByPlayer[id] = false;
+      pd.cancel();
+    }
+  }
+
+  // ───────────────────────── Subs ─────────────────────────
+
+  private subsActive(): boolean {
+    return this.mods.subs && this.pace === 'Live';
+  }
+
+  /** Teammate pairs that include at least one human (CPU-only pairs have nothing to swap). */
+  private subsComputePairs(): [string, string][] {
+    const pairs: [string, string][] = [];
+    for (const team of ['B', 'T'] as const) {
+      const ids = this.order.filter((id) => this.matchPlayers[id]?.team === team);
+      if (ids.length >= 2 && (this.matchPlayers[ids[0]].human || this.matchPlayers[ids[1]].human)) {
+        pairs.push([ids[0], ids[1]]);
+      }
+    }
+    return pairs;
+  }
+
+  private subsMateOf(id: string): string | null {
+    for (const [a, b] of this.subsPairs) {
+      if (a === id) return b;
+      if (b === id) return a;
+    }
+    return null;
+  }
+
+  /** Count a coin flip towards the next Subs window. */
+  private recordRoll(g: number) {
+    if (!this.subsActive()) return;
+    this.rollCount++;
+    if (this.rollCount % SUBS_EVERY[this.mods.subsEveryIdx] !== 0) return;
+    if (this.subsOn || !this.subsComputePairs().length) return;
+    this.subsDue = true;
+    this.launchSubs(g);
+  }
+
+  /** Wait for a quiet moment (nobody mid-action or in a challenge), then open the window. */
+  private launchSubs(g: number) {
+    if (this.subsLauncher) return;
+    this.subsLauncher = true;
+    void (async () => {
+      try {
+        while (this.subsDue && !this.over && g === this.gid) {
+          const quiet = this.order.every((id) => !this.inAction[id] && !this.busy[id] && !this.drawing[id]);
+          if (quiet) {
+            await this.runSubsWindow(g);
+            break;
+          }
+          await this.sleep(50, g);
+        }
+      } catch {
+        // match restarted
+      } finally {
+        this.subsLauncher = false;
+      }
+    })();
+  }
+
+  private async runSubsWindow(g: number) {
+    const pairs = this.subsComputePairs();
+    this.subsDue = false;
+    if (!pairs.length) return;
+    this.subsPairs = pairs;
+    this.subsOn = true;
+    this.subsWindowId++;
+    this.subsTotalMs = SUBS_SECS[this.mods.subsSecsIdx] * 1000;
+    this.subsLeftMs = this.subsTotalMs;
+    this.subsOffer = {};
+    this.subsWant = {};
+    this.subsReady = {};
+    this.subsNote = {};
+
+    const inPair = new Set(pairs.flat());
+    for (const id of this.order) {
+      this.interruptIdle(id);
+      if (!this.matchPlayers[id].human) continue;
+      this.dockByPlayer[id] = inPair.has(id)
+        ? { kind: 'message', big: 'Subs', sub: `Swap cards with ${this.matchPlayers[this.subsMateOf(id)!].f}`, tone: 'card' }
+        : {
+            kind: 'message',
+            big: 'Subs',
+            sub: 'Teammates are swapping…',
+            tone: 'ch',
+            timerMs: this.subsTotalMs,
+            timerKey: `subs${this.subsWindowId}`,
+          };
+      this.host.sound(id, 'beepHigh');
+    }
+    this.emit();
+
+    for (const [a, b] of pairs) {
+      if (!this.matchPlayers[a].human) void this.runSubsBot(a, b, g);
+      else if (!this.matchPlayers[b].human) void this.runSubsBot(b, a, g);
+    }
+
+    try {
+      while (this.subsLeftMs > 0 && !this.over && g === this.gid) {
+        await this.sleep(250, g);
+        this.subsLeftMs = Math.max(0, this.subsLeftMs - 250);
+        if (this.subsLeftMs % 1000 === 0) this.emit();
+      }
+    } catch {
+      // match restarted
+    }
+    this.endSubs(g);
+  }
+
+  private endSubs(g: number) {
+    if (g !== this.gid) return;
+    this.subsOn = false;
+    this.subsPairs = [];
+    this.subsOffer = {};
+    this.subsWant = {};
+    this.subsReady = {};
+    this.subsNote = {};
+    this.emit();
+  }
+
+  /** Keep the loops of everyone not swapping parked until the window closes. */
+  private async waitSubs(w: string, g: number) {
+    let shown = false;
+    while ((this.subsDue || this.subsOn) && !this.over) {
+      if (!shown && this.subsDue && !this.subsOn && this.matchPlayers[w].human) {
+        shown = true;
+        this.dockByPlayer[w] = { kind: 'message', big: 'Subs', sub: 'Starting…', tone: 'card' };
+        this.emit();
+      }
+      await this.sleep(100, g);
+    }
+  }
+
+  private subsViewFor(id: string): SubsView | null {
+    if (!this.subsOn) return null;
+    const mate = this.subsMateOf(id);
+    if (!mate) return null;
+    const myOffer = this.subsOffer[id] || [];
+    const mateOffer = this.subsOffer[mate] || [];
+    return {
+      windowId: this.subsWindowId,
+      leftMs: this.subsLeftMs,
+      totalMs: this.subsTotalMs,
+      mateId: mate,
+      mateName: this.matchPlayers[mate].f,
+      mateHand: this.hands[mate] || [],
+      myOffer,
+      mateOffer,
+      myWant: this.subsWant[id] || [],
+      mateWant: this.subsWant[mate] || [],
+      ready: !!this.subsReady[id],
+      mateReady: !!this.subsReady[mate],
+      canReady: myOffer.length > 0 && myOffer.length === mateOffer.length,
+      note: this.subsNote[id] || undefined,
+    };
+  }
+
+  /** Keep only distinct ids that really are in this hand. Returns null if any id isn't. */
+  private subsCleanIds(ids: number[], hand: Card[]): number[] | null {
+    const out: number[] = [];
+    for (const id of ids) {
+      if (out.includes(id)) continue;
+      if (!hand.some((c) => c.id === id)) return null;
+      out.push(id);
+    }
+    return out;
+  }
+
+  private subsSetOffer(id: string, ids: number[]) {
+    if (!this.subsOn) return;
+    const mate = this.subsMateOf(id);
+    if (!mate) return;
+    const clean = this.subsCleanIds(ids, this.hands[id] || []);
+    if (!clean) return;
+    this.subsOffer[id] = clean;
+    // Any change to what's on the table cancels both sides' agreement.
+    this.subsReady[id] = false;
+    this.subsReady[mate] = false;
+    this.subsNote[mate] = '';
+    this.emit();
+  }
+
+  private subsSetWant(id: string, ids: number[]) {
+    if (!this.subsOn) return;
+    const mate = this.subsMateOf(id);
+    if (!mate) return;
+    const clean = this.subsCleanIds(ids, this.hands[mate] || []);
+    if (!clean) return;
+    this.subsWant[id] = clean;
+    this.emit();
+  }
+
+  private subsSetReady(id: string, ready: boolean) {
+    if (!this.subsOn) return;
+    const mate = this.subsMateOf(id);
+    if (!mate) return;
+    if (!ready) {
+      this.subsReady[id] = false;
+      this.emit();
+      return;
+    }
+    const mine = this.subsOffer[id] || [];
+    const theirs = this.subsOffer[mate] || [];
+    if (mine.length === 0 || mine.length !== theirs.length) return;
+    this.subsReady[id] = true;
+    if (this.subsReady[mate]) this.subsSwap(id, mate);
+    else this.emit();
+  }
+
+  private subsSwap(a: string, b: string) {
+    const aIds = this.subsOffer[a] || [];
+    const bIds = this.subsOffer[b] || [];
+    const aCards = (this.hands[a] || []).filter((c) => aIds.includes(c.id));
+    const bCards = (this.hands[b] || []).filter((c) => bIds.includes(c.id));
+    if (!aCards.length || aCards.length !== bCards.length || aCards.length !== aIds.length || bCards.length !== bIds.length) return;
+    this.hands[a] = (this.hands[a] || []).filter((c) => !aCards.includes(c)).concat(bCards);
+    this.hands[b] = (this.hands[b] || []).filter((c) => !bCards.includes(c)).concat(aCards);
+    for (const id of [a, b]) {
+      this.subsOffer[id] = [];
+      this.subsWant[id] = [];
+      this.subsReady[id] = false;
+      this.subsNote[id] = '';
+      if (this.matchPlayers[id].human) {
+        this.host.sound(id, 'trophy');
+        this.host.toast(id, `Swapped ${aCards.length} card${aCards.length > 1 ? 's' : ''}`);
+      }
+    }
+    this.emit();
+  }
+
+  /** A CPU teammate: answers the human's offer with the same number of cards, favouring ones they marked. */
+  private async runSubsBot(bot: string, human: string, g: number) {
+    try {
+      while (this.subsOn && !this.over && g === this.gid) {
+        await this.sleep(400, g);
+        if (!this.subsOn) break;
+        this.subsBotThink(bot, human);
+      }
+    } catch {
+      // match restarted
+    }
+  }
+
+  private subsBotThink(bot: string, human: string) {
+    const theirIds = this.subsOffer[human] || [];
+    const mine = this.subsOffer[bot] || [];
+    const hand = this.hands[bot] || [];
+    if (theirIds.length === 0) {
+      if (mine.length) this.subsSetOffer(bot, []);
+      return;
+    }
+    const n = Math.min(theirIds.length, hand.length);
+    const thr = this.foeHasThreat(bot);
+    const theirCards = (this.hands[human] || []).filter((c) => theirIds.includes(c.id));
+    const wanted = hand.filter((c) => (this.subsWant[human] || []).includes(c.id));
+    const rest = hand
+      .filter((c) => !wanted.includes(c))
+      .sort((x, y) => cardScore(thr, x) - cardScore(thr, y));
+    const give = [...wanted, ...rest].slice(0, n);
+    const ov = theirCards.reduce((sum, c) => sum + cardScore(thr, c), 0);
+    const gv = give.reduce((sum, c) => sum + cardScore(thr, c), 0);
+    if (ov + 0.2 * n < gv) {
+      this.subsNote[human] = `${this.matchPlayers[bot].f} isn't interested`;
+      if (mine.length) this.subsSetOffer(bot, []);
+      else this.emit();
+      return;
+    }
+    const giveIds = give.map((c) => c.id);
+    const same = mine.length === giveIds.length && giveIds.every((id) => mine.includes(id));
+    if (!same) {
+      this.subsSetOffer(bot, giveIds);
+      return;
+    }
+    if (!this.subsReady[bot]) this.subsSetReady(bot, true);
+  }
+
+  /** Flop: track a player's streak of identical coin results; a long enough one blocks the other team. */
+  private recordFlop(w: string, out: CoinOutcome, g: number) {
+    if (!this.mods.flop || this.pace !== 'Live') return;
+    const prev = this.flopStreak[w];
+    const count = prev && prev.type === out ? prev.count + 1 : 1;
+    this.flopStreak[w] = { type: out, count };
+    if (!flopCounts(this.mods, out)) return;
+    const word = out === 'RUN' ? 'Runs' : 'Cards';
+    if (count < FLOP_STREAK) {
+      if (count >= 3 && this.matchPlayers[w].human) this.host.toast(w, `${count} ${word} in a row`);
+      return;
+    }
+    this.flopStreak[w] = { type: null, count: 0 };
+    const secs = FLOP_SECS[this.mods.flopSecsIdx];
+    const team = this.matchPlayers[w].team;
+    for (const id of this.order) {
+      const human = this.matchPlayers[id].human;
+      if (this.matchPlayers[id].team === team) {
+        if (human) {
+          this.host.toast(id, `Flop! ${FLOP_STREAK} ${word} in a row · opponents blocked ${secs}s`);
+          this.host.sound(id, 'beepHigh');
+        }
+        continue;
+      }
+      this.blockPlayer(id, secs * 1000, g);
+      if (human) {
+        this.host.toast(id, `Blocked for ${secs}s`);
+        this.host.sound(id, 'beepLow');
+      }
+    }
+  }
+
+  /** Block a player from flipping. A longer block already running wins. Whatever they're doing finishes first. */
+  private blockPlayer(id: string, ms: number, g: number) {
+    this.blockMs[id] = Math.max(this.blockMs[id] || 0, ms);
+    // A player parked at the flip prompt is moved on to the blocked screen right away.
+    this.interruptIdle(id);
+    const loops = this.blockLoops;
+    if (!loops.has(id)) {
+      loops.add(id);
+      void (async () => {
+        try {
+          while ((this.blockMs[id] || 0) > 0 && !this.over && g === this.gid) {
+            await this.sleep(100, g);
+            this.blockMs[id] = Math.max(0, (this.blockMs[id] || 0) - 100);
+          }
+        } catch {
+          // match restarted
+        } finally {
+          loops.delete(id);
+        }
+      })();
+    }
+    this.emit();
+  }
+
+  /** Sit out any remaining block, showing a countdown to humans. */
+  private async waitUnblocked(w: string, g: number) {
+    let shown = -1;
+    while ((this.blockMs[w] || 0) > 0 && !this.over) {
+      const secs = Math.ceil((this.blockMs[w] || 0) / 1000);
+      if (secs !== shown && this.matchPlayers[w].human) {
+        shown = secs;
+        this.dockByPlayer[w] = { kind: 'message', big: 'Blocked', sub: `Flip again in ${secs}s`, tone: 'ch' };
+        this.emit();
+      }
+      await this.sleep(100, g);
+    }
+  }
+
   private async humanLiveStep(g: number, w: string) {
     await this.waitFree(w, g);
     if (this.over || g !== this.gid) return;
@@ -1617,28 +2040,47 @@ export class MatchEngine {
       await this.waitConnected(w, g);
       return;
     }
+    if (this.subsDue || this.subsOn) {
+      await this.waitSubs(w, g);
+      return;
+    }
+    if ((this.blockMs[w] || 0) > 0) {
+      await this.waitUnblocked(w, g);
+      return;
+    }
     const opts: [string, string][] = [['Flip coin', 'f']];
     this.idleByPlayer[w] = true;
     const a = await this.askDockPrompt(w, '', undefined, '', opts);
     this.idleByPlayer[w] = false;
     if (a === 'offline') return;
+    this.inAction[w] = true;
+    try {
+      await this.humanAct(w, g, a);
+    } finally {
+      this.inAction[w] = false;
+    }
+  }
+
+  /** What a human does after pressing a button on the idle prompt. True if they completed a normal turn. */
+  private async humanAct(w: string, g: number, a: string): Promise<boolean> {
     if (this.tradeReqByPlayer[w]) {
       this.tradeReqByPlayer[w] = false;
       await this.tradeFlow(w, g);
-      return;
+      return false;
     }
-    if (a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return;
+    if (a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return false;
     if (a === 'r') {
       if (this.takeRunCard(w)) await this.moveFlow(w, 2, true, g);
     } else {
       const out = await this.spinCoin(w, g);
-      if (this.busy[w] || this.over) return;
+      if (this.busy[w] || this.over) return false;
       await this.sleep(200, g);
-      if (this.busy[w] || this.over) return;
+      if (this.busy[w] || this.over) return false;
       if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
     }
     if (!this.busy[w] && !this.over) this.drawUp(w);
+    return true;
   }
 
   private async botLiveStep(g: number, w: string) {
@@ -1656,8 +2098,21 @@ export class MatchEngine {
       await this.sleep(600, g);
       return;
     }
-    await this.botAct(w, g);
-    if (!this.busy[w] && !this.over) this.drawUp(w);
+    if (this.subsDue || this.subsOn) {
+      await this.waitSubs(w, g);
+      return;
+    }
+    if ((this.blockMs[w] || 0) > 0) {
+      await this.waitUnblocked(w, g);
+      return;
+    }
+    this.inAction[w] = true;
+    try {
+      await this.botAct(w, g);
+      if (!this.busy[w] && !this.over) this.drawUp(w);
+    } finally {
+      this.inAction[w] = false;
+    }
   }
 
   start(cfg: MatchConfig) {
@@ -1680,6 +2135,19 @@ export class MatchEngine {
     this.idleByPlayer = {};
     this.tradeReqByPlayer = {};
     this.runCardPickByPlayer = {};
+    this.flopStreak = {};
+    this.blockMs = {};
+    this.blockLoops = new Set();
+    this.rollCount = 0;
+    this.subsDue = false;
+    this.subsOn = false;
+    this.subsLauncher = false;
+    this.subsPairs = [];
+    this.subsOffer = {};
+    this.subsWant = {};
+    this.subsReady = {};
+    this.subsNote = {};
+    this.inAction = {};
 
     const teamB = cfg.players.filter((s) => s.team === 'B');
     const teamT = cfg.players.filter((s) => s.team === 'T');

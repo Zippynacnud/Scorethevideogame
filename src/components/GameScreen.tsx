@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canPlayRole } from '../game/cards';
 import { rollFactor } from '../game/modifiers';
+import { SubsPanel } from './SubsPanel';
 import type { ClientMessage, MatchPublicState, PlayerPrivateState } from '../game/mpTypes';
 import { fx } from '../game/sound';
 import type { Card, DockView, Team, ThemeMode } from '../game/types';
@@ -238,6 +239,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   };
 
   const handleCardClick = useCallback((c: Card) => {
+    const subs = self.subs;
+    if (subs) {
+      const next = subs.myOffer.includes(c.id) ? subs.myOffer.filter((id) => id !== c.id) : [...subs.myOffer, c.id];
+      onSend({ type: 'game:subsOffer', cardIds: next });
+      return;
+    }
     const pm = self.pickMode;
     if (!pm) {
       if (canTapRunCard(c)) {
@@ -274,7 +281,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         return [...prev, c.id];
       });
     }
-  }, [self.pickMode, self.hand, canTapRunCard, onSend]);
+  }, [self.pickMode, self.subs, self.hand, canTapRunCard, onSend]);
 
   const renderPlayerStrip = (team: Team, slotClass: string) => {
     const ids = match.order.filter((id) => match.players[id]?.team === team);
@@ -299,7 +306,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 {isOffline && !fl?.label && <em className="nm-off">Off</em>}
               </span>
               <TrophyRow count={trophyCount} />
-              {id === teammateId && !isOffline && (
+              {id === teammateId && !isOffline && !(match.live && match.mods.subs) && (
                 <button
                   type="button"
                   className="tb"
@@ -356,24 +363,32 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           trophies={match.trophies}
           legalMoves={self.legalMoves}
           myTeam={myTeam}
+          portals={match.mods.portals}
           onTileClick={handleTileClick}
         />
+
+        {self.subs && <SubsPanel subs={self.subs} paused={paused} onSend={onSend} />}
 
         {renderPlayerStrip(myTeam, 'strip-me')}
 
         <DockPanel view={dockView} rollMs={rollMs} paused={paused} />
 
-        <div className="hand-row" ref={handContainerRef}>
+        <div
+          className="hand-row"
+          ref={handContainerRef}
+          style={{ ['--hand-n' as string]: Math.max(5, self.hand.length) } as React.CSSProperties}
+        >
           {self.hand.map((c) => {
             const runReady = canTapRunCard(c);
-            const pickable = canPickCard(c) || runReady;
+            const pickable = canPickCard(c) || runReady || Boolean(self.subs);
             return (
               <PlayingCard
                 key={c.id}
                 card={c}
                 pickable={pickable}
                 runReady={runReady}
-                selected={selIds.includes(c.id)}
+                selected={selIds.includes(c.id) || Boolean(self.subs?.myOffer.includes(c.id))}
+                wanted={Boolean(self.subs?.mateWant.includes(c.id))}
                 dimmed={Boolean(self.pickMode && !canPickCard(c))}
                 enterDelayMs={enterDelays.get(c.id)}
                 onClick={pickable ? handleCardClick : undefined}

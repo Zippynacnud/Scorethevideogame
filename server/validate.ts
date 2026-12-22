@@ -23,7 +23,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'room:create': {
       if (!isStr(m.name, 200)) return null;
       const color = isValidPlayerColor(m.color) ? m.color : undefined;
-      return { type: 'room:create', name: m.name, ...(color ? { color } : undefined) };
+      const mods = m.mods && typeof m.mods === 'object' ? sanitizeModifiers(m.mods) : undefined;
+      return { type: 'room:create', name: m.name, ...(color ? { color } : undefined), ...(mods ? { mods } : undefined) };
     }
     case 'room:join': {
       if (!isStr(m.code, 16) || !isStr(m.name, 200)) return null;
@@ -68,6 +69,11 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'game:playRunCard':
       if (m.cardId !== undefined && !Number.isInteger(m.cardId)) return null;
       return { type: m.type, ...(m.cardId !== undefined ? { cardId: m.cardId as number } : undefined) };
+    case 'game:subsOffer':
+    case 'game:subsWant':
+      return isCardIds(m.cardIds) ? { type: m.type, cardIds: m.cardIds } : null;
+    case 'game:subsReady':
+      return typeof m.ready === 'boolean' ? { type: m.type, ready: m.ready } : null;
     case 'game:tradeRespond':
       return isStr(m.promptId) && typeof m.accept === 'boolean' && isCardIds(m.cardIds)
         ? { type: m.type, promptId: m.promptId, accept: m.accept, cardIds: m.cardIds }

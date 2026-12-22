@@ -289,6 +289,17 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                     Create or join a room
                   </span>
 
+                  <div>
+                    <span className="sheet-label" style={{ marginTop: 0 }}>
+                      Room modifiers
+                    </span>
+                    <div className="seg">
+                      <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
+                        {modCount ? `${modCount} on · Edit` : 'Off · Edit'}
+                      </button>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     className="flip w-full menu-create-btn"
@@ -362,7 +373,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
         </div>
       </main>
 
-      {modsOpen && <ModifiersModal mods={mods} onChange={onChangeMods} onClose={() => setModsOpen(false)} />}
+      {modsOpen && <ModifiersModal mods={mods} onChange={onChangeMods} live={tab === 'solo' ? pace === 'Live' : true} onClose={() => setModsOpen(false)} />}
     </div>
   );
 };

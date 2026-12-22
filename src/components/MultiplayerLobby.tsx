@@ -328,6 +328,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         <ModifiersModal
           mods={lobby.mods}
           readOnly={!isHost}
+          live={lobby.pace === 'Live'}
           onChange={(next) => onSetConfig({ mods: next })}
           onClose={() => setModsOpen(false)}
         />

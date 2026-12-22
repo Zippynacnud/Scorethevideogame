@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import type { Modifiers } from '../game/modifiers';
 import type {
   ChipFlash,
   ClientMessage,
@@ -236,8 +237,8 @@ export function useMultiplayerClient({ showToast, setScreen }: Options) {
   }, [connectAndSend]);
 
   const createRoom = useCallback(
-    (name: string, color?: string) =>
-      connectAndSend({ type: 'room:create', name, ...(color ? { color } : undefined) }, name, color),
+    (name: string, color?: string, mods?: Modifiers) =>
+      connectAndSend({ type: 'room:create', name, ...(color ? { color } : undefined), ...(mods ? { mods } : undefined) }, name, color),
     [connectAndSend]
   );
 

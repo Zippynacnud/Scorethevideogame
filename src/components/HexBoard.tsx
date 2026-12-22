@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { DX, DY, R, TILE_COLORS, TILES, hexPoints, tileCenter } from '../game/board';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DX, DY, PORTAL_TILES, R, TILE_COLORS, TILES, hexPoints, portalTwin, tileCenter } from '../game/board';
 import { fx } from '../game/sound';
 import type { PlayerMeta, Team } from '../game/types';
 
@@ -10,6 +10,8 @@ interface HexBoardProps {
   trophies?: Record<string, number>;
   legalMoves: string[];
   myTeam?: Team;
+  /** Portals modifier: mark the linked edge tiles, and make a hop vanish-and-appear instead of sliding. */
+  portals?: boolean;
   onTileClick: (tileKey: string) => void;
 }
 
@@ -71,6 +73,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
   trophies = {},
   legalMoves,
   myTeam = 'B',
+  portals = false,
   onTileClick,
 }) => {
   const geo = GEOMETRY[myTeam === 'T' ? 'mirror' : 'normal'];
@@ -85,6 +88,34 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
     }
     return m;
   }, [order, pos]);
+
+  // A token that just crossed through a portal appears at its twin instead of sliding across the board.
+  const prevPos = useRef(pos);
+  const [warping, setWarping] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const prev = prevPos.current;
+    prevPos.current = pos;
+    if (!portals) return;
+    const hopped: Record<string, number> = {};
+    for (const id of order) {
+      if (prev[id] && prev[id] !== pos[id] && portalTwin(prev[id]) === pos[id]) hopped[id] = Date.now();
+    }
+    if (!Object.keys(hopped).length) return;
+    setWarping((w) => ({ ...w, ...hopped }));
+    const t = window.setTimeout(() => {
+      setWarping((w) => {
+        const next = { ...w };
+        for (const id of Object.keys(hopped)) if (next[id] === hopped[id]) delete next[id];
+        return next;
+      });
+    }, 500);
+    return () => window.clearTimeout(t);
+  }, [pos, order, portals]);
+
+  // Known during the very render where the token's position changes, so the slide is suppressed from the first frame.
+  const hopNow = portals
+    ? order.filter((id) => prevPos.current[id] && prevPos.current[id] !== pos[id] && portalTwin(prevPos.current[id]) === pos[id])
+    : [];
 
   return (
     <div className="boardwrap">
@@ -150,6 +181,20 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
             })}
           </g>
         )}
+        {portals && (
+          <g pointerEvents="none" aria-hidden>
+            {PORTAL_TILES.map((k) => {
+              const tile = geo.byKey.get(k);
+              if (!tile) return null;
+              return (
+                <g key={k} transform={`translate(${tile.center[0]} ${tile.center[1]})`}>
+                  <circle r="19" fill="#a855f7" opacity="0.2" />
+                  <circle r="25" fill="none" stroke="#a855f7" strokeWidth="3" strokeDasharray="5 5" opacity="0.95" />
+                </g>
+              );
+            })}
+          </g>
+        )}
         <g>
           {order.map((id) => {
             const k = pos[id];
@@ -164,9 +209,10 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
             return (
               <g
                 key={id}
-                className={`pc${isOffline ? ' offline' : ''}`}
+                className={`pc${isOffline ? ' offline' : ''}${warping[id] || hopNow.includes(id) ? ' warp' : ''}`}
                 style={{ transform: `translate(${p[0] + 3 + offset}px, ${p[1] + 2}px)` }}
               >
+                <g className="pc-in">
                 {hasThree && (
                   <circle
                     className="pc-rainbow"
@@ -195,6 +241,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
                 >
                   {tokenMark(player.f)}
                 </text>
+                </g>
               </g>
             );
           })}

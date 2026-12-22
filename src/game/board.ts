@@ -37,6 +37,21 @@ export const NB: [number, number][] = [
   [-1, 1],
 ];
 
+/**
+ * Portals (modifier): the far-left and far-right tiles of each row are linked. A tile's twin is always in the
+ * SAME row (same y) on the opposite side, so a portal only ever moves you left or right, never up or down.
+ * Only columns 0 and 6 have twins; the goal tiles (column 3) never do.
+ */
+export function portalTwin(key: string): string | null {
+  const t = TILES[key];
+  if (!t || (t.c !== 0 && t.c !== 6)) return null;
+  const twin = `${t.c === 0 ? 6 : 0},${t.y}`;
+  return TILES[twin] ? twin : null;
+}
+
+/** Every portal tile, left side first. */
+export const PORTAL_TILES: string[] = Object.keys(TILES).filter((k) => portalTwin(k) !== null);
+
 export const CORNERS: Record<Team, string[]> = {
   B: ['0,11', '6,11'],
   T: ['0,1', '6,1'],
@@ -63,6 +78,16 @@ export function hexDist(a: string, b: string): number {
   return dx + Math.max(0, (dy - dx) / 2);
 }
 
+/** Distance in moves when Portals are on: the shorter of walking, or walking to an edge, hopping, and walking on. */
+export function portalDist(a: string, b: string): number {
+  let best = hexDist(a, b);
+  for (const edge of PORTAL_TILES) {
+    const twin = portalTwin(edge)!;
+    best = Math.min(best, hexDist(a, edge) + 1 + hexDist(twin, b));
+  }
+  return best;
+}
+
 /**
  * Center row (y === 6, including the lime center hex) counts as the player's own half.
  * Team B starts at bottom (y=10..12) and attacks top goal (3,0): own half is y >= 6.
@@ -81,7 +106,8 @@ export function getLegalMoves(
   order: string[],
   pos: Record<string, string>,
   trophies: Record<string, number>,
-  busy: Record<string, boolean>
+  busy: Record<string, boolean>,
+  portals = false
 ): string[] {
   const team = players[w].team;
   const own = team === 'B' ? 2 : 1;
@@ -103,7 +129,12 @@ export function getLegalMoves(
 
   const neighbors = (k: string) => {
     const t = TILES[k];
-    return NB.map(([dc, dy]) => `${t.c + dc},${t.y + dy}`).filter(okTile);
+    const next = NB.map(([dc, dy]) => `${t.c + dc},${t.y + dy}`);
+    // A portal is just one more neighbour: from an edge tile you may choose the twin across the board.
+    // It is never taken automatically, and it keeps your row.
+    const twin = portals ? portalTwin(k) : null;
+    if (twin) next.push(twin);
+    return next.filter(okTile);
   };
 
   const put = (k: string) => {

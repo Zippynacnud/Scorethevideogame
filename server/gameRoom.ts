@@ -671,6 +671,7 @@ export class RoomManager {
       }
       const code = makeRoomCode(new Set(this.rooms.keys()));
       const room = new GameRoom(code, msg.name, ws, (c) => this.rooms.delete(c), msg.color, this.limits.reconnectGraceMs);
+      if (msg.mods) room.mods = sanitizeModifiers(msg.mods);
       this.rooms.set(code, room);
       this.socketPlayer.set(ws, { room, playerId: room.hostId });
       room.sendInitialToHost(ws);

@@ -1,4 +1,4 @@
-import { hexDist, isOwnHalf } from '../board.ts';
+import { hexDist, isOwnHalf, portalDist } from '../board.ts';
 import { combos, firstOfType } from '../cards.ts';
 import { pickRandom } from '../random.ts';
 import type { Card, Difficulty, PlayerMeta, Role } from '../types.ts';
@@ -96,9 +96,11 @@ export function botChooseMove(
   trophies: Record<string, number>,
   busy: Record<string, boolean>,
   dif: Difficulty,
-  hand?: Card[]
+  hand?: Card[],
+  portals = false
 ): string {
   const d = DIFFICULTY_CFG[dif];
+  const dist = portals ? portalDist : hexDist;
   const T = players[w].team;
   const eg = T === 'B' ? '3,0' : '3,12';
   const og = T === 'B' ? '3,12' : '3,0';
@@ -113,7 +115,7 @@ export function botChooseMove(
   const chaseTargets = (targets: string[]) => {
     const targetHits = hits.filter((k) => occ(k).some((p) => targets.includes(p)));
     if (targetHits.length) return targetHits[0];
-    return argmin(legal, (k) => Math.min(...targets.map((e) => hexDist(k, pos[e]))) + 0.01 * hexDist(k, og));
+    return argmin(legal, (k) => Math.min(...targets.map((e) => dist(k, pos[e]))) + 0.01 * dist(k, og));
   };
 
   // Both sides have 3 trophies:
@@ -127,7 +129,7 @@ export function botChooseMove(
       return chaseTargets(homeThreats);
     }
     if (legal.includes(eg)) return eg;
-    return argmin(legal, (k) => hexDist(k, eg) + (hits.includes(k) ? 0.5 : 0));
+    return argmin(legal, (k) => dist(k, eg) + (hits.includes(k) ? 0.5 : 0));
   }
 
   // AI has < 3 trophies, opponent has 3 trophies -> defend against the 3-trophy threat
@@ -139,7 +141,7 @@ export function botChooseMove(
   if (hits.length && Math.random() < hitChance(hand, dif)) return pickRandom(hits);
   const activeFoes = foes.filter((e) => !busy[e] && players[e].connected !== false);
   if (activeFoes.length && Math.random() < d.near) {
-    return argmin(legal, (k) => Math.min(...activeFoes.map((e) => hexDist(k, pos[e]))));
+    return argmin(legal, (k) => Math.min(...activeFoes.map((e) => dist(k, pos[e]))));
   }
   return pickRandom(legal);
 }
