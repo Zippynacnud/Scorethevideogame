@@ -15,6 +15,9 @@ interface HexBoardProps {
   onTileClick: (tileKey: string) => void;
 }
 
+/** Tiles and tokens are drawn offset by this much from a tile's stored centre; anything centred on a tile must match. */
+const TILE_DX = 3;
+const TILE_DY = 2;
 const VIEW_W = 6 * DX + 2 * R + 6;
 const VIEW_H = 12 * DY + 2 * R + 4;
 
@@ -41,8 +44,8 @@ const GEOMETRY: Record<'normal' | 'mirror', { tiles: TileGeometry[]; byKey: Map<
       const c = tileCenter(disp);
       return {
         key,
-        points: hexPoints(c[0] + 3, c[1] + 2, R - 2.5),
-        innerPoints: hexPoints(c[0] + 3, c[1] + 2, R - 7.5),
+        points: hexPoints(c[0] + TILE_DX, c[1] + TILE_DY, R - 2.5),
+        innerPoints: hexPoints(c[0] + TILE_DX, c[1] + TILE_DY, R - 7.5),
         color: TILE_COLORS[t.col],
         center: c,
       };
@@ -187,7 +190,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
               const tile = geo.byKey.get(k);
               if (!tile) return null;
               return (
-                <g key={k} transform={`translate(${tile.center[0]} ${tile.center[1]})`}>
+                <g key={k} transform={`translate(${tile.center[0] + TILE_DX} ${tile.center[1] + TILE_DY})`}>
                   <circle r="19" fill="#a855f7" opacity="0.2" />
                   <circle r="25" fill="none" stroke="#a855f7" strokeWidth="3" strokeDasharray="5 5" opacity="0.95" />
                 </g>

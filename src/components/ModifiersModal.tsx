@@ -8,6 +8,7 @@ import {
   Eye,
   Gauge,
   Orbit,
+  Repeat,
   Timer,
   Zap,
   type LucideIcon,
@@ -38,6 +39,7 @@ const ICONS: Record<ModKey, LucideIcon> = {
   subs: ArrowLeftRight,
   rspeed: Gauge,
   portals: Orbit,
+  equalizer: Repeat,
 };
 
 const PER_PAGE = 4;

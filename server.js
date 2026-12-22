@@ -189,13 +189,14 @@ var DEFAULT_MODIFIERS = {
   flop: false,
   subs: false,
   portals: false,
+  equalizer: false,
   rspeedIdx: 0,
   flopType: 0,
   flopSecsIdx: 2,
   subsEveryIdx: 0,
   subsSecsIdx: 1
 };
-var IMPLEMENTED = /* @__PURE__ */ new Set(["blitz", "scout", "burst", "greed", "flop", "subs", "rspeed", "portals"]);
+var IMPLEMENTED = /* @__PURE__ */ new Set(["blitz", "scout", "burst", "greed", "flop", "subs", "rspeed", "portals", "equalizer"]);
 var MOD_DEFS = [
   { key: "blitz", name: "Blitz", desc: "Runs twice as likely" },
   { key: "scout", name: "Scout", desc: "Cards twice as likely" },
@@ -203,6 +204,7 @@ var MOD_DEFS = [
   { key: "greed", name: "Greed", desc: "Card becomes draw 2, then discard 2" },
   { key: "flop", name: "Flop", desc: "Every 5 {type} in a row, block opponents for {secs} seconds" },
   { key: "subs", name: "Subs", desc: "Every {every} rolls, teammates swap cards for {secs} seconds (team games)" },
+  { key: "equalizer", name: "Equalizer", desc: "Flips alternate Run, Card, Run, Card. No luck" },
   { key: "rspeed", name: "Roll speed", desc: "Adjust roll speed" },
   { key: "portals", name: "Portals", desc: "From a side edge, jump to the same row on the opposite edge" }
 ];
@@ -219,6 +221,7 @@ function sanitizeModifiers(raw) {
     flop: on("flop"),
     subs: on("subs"),
     portals: on("portals"),
+    equalizer: on("equalizer"),
     rspeedIdx: IMPLEMENTED.has("rspeed") ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
     flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
     flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),
@@ -226,6 +229,11 @@ function sanitizeModifiers(raw) {
     subsSecsIdx: int(r.subsSecsIdx, SUBS_SECS.length, d.subsSecsIdx)
   };
   if (m.blitz && m.scout) m.scout = false;
+  if (m.equalizer) {
+    m.blitz = false;
+    m.scout = false;
+    m.flop = false;
+  }
   return m;
 }
 function isModOn(m, k) {
@@ -419,6 +427,10 @@ var MatchEngine = class {
   host;
   rollMs;
   mods = DEFAULT_MODIFIERS;
+  /** The score announcement, kept so nothing still unwinding after the game ends can replace it. */
+  finalDock = {};
+  /** Equalizer: what each player's next flip will be. */
+  eqNext = {};
   /** Flop: each player's current run of identical coin results. */
   flopStreak = {};
   /** Flop: game-milliseconds of block each player has left. */
@@ -594,12 +606,12 @@ var MatchEngine = class {
       myId: id,
       myTeam: this.matchPlayers[id]?.team ?? "B",
       hand: this.hands[id] || [],
-      legalMoves: this.legalMovesByPlayer[id] || [],
-      tilePromptId: this.tilePromptIdByPlayer[id],
-      dock: this.dockByPlayer[id] || { kind: "message", big: "Score", sub: "" },
-      pickMode: this.pickModeByPlayer[id] || null,
-      subs: this.subsViewFor(id),
-      idle: !!this.idleByPlayer[id]
+      legalMoves: this.over ? [] : this.legalMovesByPlayer[id] || [],
+      tilePromptId: this.over ? void 0 : this.tilePromptIdByPlayer[id],
+      dock: this.over && this.finalDock[id] || this.dockByPlayer[id] || { kind: "message", big: "Score", sub: "" },
+      pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
+      subs: this.over ? null : this.subsViewFor(id),
+      idle: this.over ? false : !!this.idleByPlayer[id]
     };
   }
   /**
@@ -1084,8 +1096,19 @@ var MatchEngine = class {
   coinRunRange() {
     return this.mods.burst ? 2 : 1;
   }
+  /** Equalizer: each player's own flips go Run, Card, Run, Card. The roll still plays out; only the result is fixed. */
+  equalizerFlip(w) {
+    const out = this.eqNext[w] ?? "RUN";
+    this.eqNext[w] = out === "RUN" ? "CARD" : "RUN";
+    return out;
+  }
+  /** What the Equalizer will give this player next, for the flip prompt. Empty when the modifier is off. */
+  equalizerHint(w) {
+    if (!this.mods.equalizer) return "";
+    return `Next: ${(this.eqNext[w] ?? "RUN") === "RUN" ? "Run" : "Card"}`;
+  }
   async spinCoin(w, g) {
-    const out = coinFlip(pRun(this.mods));
+    const out = this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
     const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ["#7ed957", "#ff3131", "#fddc5c", "#38b6ff"];
@@ -1124,6 +1147,7 @@ var MatchEngine = class {
     this.pos[p] = pickRandom(open.length ? open : teamCorners);
   }
   winGame(w) {
+    if (this.over) return;
     this.over = true;
     this.winnerId = w;
     this.winnerTeam = this.matchPlayers[w].team;
@@ -1139,12 +1163,14 @@ var MatchEngine = class {
         sub,
         tone: onWinningTeam ? "run" : "card"
       };
+      this.finalDock[id] = this.dockByPlayer[id];
     }
     this.cancelAllPrompts();
     this.emit();
   }
   /** Show each side of a Challenge its own message (and a neutral one to everyone else in Turns pace). */
   challengeSay(ctx, fn) {
+    if (this.over) return;
     const { att, def, both, humans } = ctx;
     for (const id of humans) {
       const other = id === att ? def : att;
@@ -1189,9 +1215,13 @@ var MatchEngine = class {
       for (const id of ctx.humans) this.host.sound(id, "beepLow");
       await this.sleep(ctx.humans.length ? 850 : 550, g);
       if (await this.challengeReactions(ctx) === "kamikaze") return;
+      if (this.over) return;
       const sel = await this.challengePicks(ctx);
+      if (this.over) return;
       let winner = await this.challengeCompare(ctx, sel);
+      if (this.over) return;
       if (!winner) winner = await this.challengeTieBreak(ctx);
+      if (this.over) return;
       await this.challengeAward(ctx, winner);
     } finally {
       this.busy[att] = false;
@@ -1733,7 +1763,7 @@ var MatchEngine = class {
         action = await this.askDockPrompt(
           w,
           "Your move",
-          hr ? "Flip coin, or tap a green Run card in hand for 1\u20132 spaces" : "Flip the coin",
+          (hr ? "Flip coin, or tap a green Run card in hand for 1\u20132 spaces" : "Flip the coin") + (this.mods.equalizer ? ` \xB7 ${this.equalizerHint(w)}` : ""),
           "",
           opts
         );
@@ -2128,7 +2158,7 @@ var MatchEngine = class {
     }
     const opts = [["Flip coin", "f"]];
     this.idleByPlayer[w] = true;
-    const a = await this.askDockPrompt(w, "", void 0, "", opts);
+    const a = await this.askDockPrompt(w, this.equalizerHint(w), void 0, "", opts);
     this.idleByPlayer[w] = false;
     if (a === "offline") return;
     this.inAction[w] = true;
@@ -2210,6 +2240,8 @@ var MatchEngine = class {
     this.flopStreak = {};
     this.blockMs = {};
     this.blockLoops = /* @__PURE__ */ new Set();
+    this.eqNext = {};
+    this.finalDock = {};
     this.rollCount = 0;
     this.subsDue = false;
     this.subsOn = false;

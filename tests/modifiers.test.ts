@@ -366,3 +366,88 @@ test('Flop: a human waiting at the flip prompt is moved to a Blocked screen, the
   assert.ok(await wait(() => engine.privateState('h0').idle, 3000), 'released after the block runs out');
   engine.stop();
 });
+
+test('Equalizer switches off the modifiers that depend on chance, and they switch it off in turn', () => {
+  // Sanitizing never leaves a conflicting pair on.
+  const m = sanitizeModifiers({ equalizer: true, blitz: true, scout: true, flop: true, burst: true, rspeedIdx: 2, portals: true });
+  assert.equal(m.equalizer, true);
+  assert.deepEqual([m.blitz, m.scout, m.flop], [false, false, false]);
+  assert.deepEqual([m.burst, m.portals, m.rspeedIdx], [true, true, 2], 'compatible modifiers are untouched');
+
+  // Tapping cards in the menu.
+  let t = toggleModifier(sanitizeModifiers({ blitz: true, flop: true }), 'equalizer');
+  assert.equal(t.equalizer, true);
+  assert.deepEqual([t.blitz, t.flop], [false, false], 'turning Equalizer on clears them');
+  for (const k of ['blitz', 'scout', 'flop'] as const) {
+    const back = toggleModifier(t, k);
+    assert.equal(back[k], true);
+    assert.equal(back.equalizer, false, `turning ${k} on clears Equalizer`);
+  }
+  t = toggleModifier(t, 'equalizer');
+  assert.equal(t.equalizer, false, 'tapping again turns it off');
+  assert.ok(activeModNames(sanitizeModifiers({ equalizer: true })).includes('Equalizer'));
+});
+
+test('Equalizer: every player alternates Run, Card, Run, Card, starting with Run', async () => {
+  for (const pace of ['Live', 'Turns'] as const) {
+    const engine = new MatchEngine(quietHost('b0'), { timeScale: 0.005, rollMs: 1 });
+    const seen: Record<string, string[]> = {};
+    const e: any = engine;
+    const origSpin = e.spinCoin.bind(engine);
+    e.spinCoin = async (w: string, ...rest: unknown[]) => {
+      const out = await origSpin(w, ...rest);
+      (seen[w] ||= []).push(out);
+      return out;
+    };
+    engine.start({
+      players: [
+        { id: 'b0', team: 'B', human: false, name: 'CPU', color: '#38b6ff' },
+        { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+      ],
+      pace,
+      dif: 'med',
+      mods: sanitizeModifiers({ equalizer: true }),
+    });
+    const t0 = Date.now();
+    while (!engine.isOver && Date.now() - t0 < 15000 && !(seen.b0?.length >= 12 && seen.t0?.length >= 12)) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    engine.stop();
+    for (const id of ['b0', 't0']) {
+      const list = seen[id] || [];
+      assert.ok(list.length >= 6, `${pace}: ${id} flipped several times`);
+      list.forEach((out, i) => assert.equal(out, i % 2 === 0 ? 'RUN' : 'CARD', `${pace}: ${id} flip ${i + 1}`));
+    }
+  }
+});
+
+test('Equalizer: the roll still takes its usual time and the prompt shows what is next', async () => {
+  const engine = new MatchEngine(quietHost('h0'), { timeScale: 1, rollMs: 300 });
+  engine.start({
+    players: [
+      { id: 'h0', team: 'B', human: true, name: 'Me', color: '#38b6ff' },
+      { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+    ],
+    pace: 'Live',
+    dif: 'easy',
+    mods: sanitizeModifiers({ equalizer: true }),
+  });
+  const e: any = engine;
+  const wait = async (cond: () => boolean, ms = 4000) => {
+    const t0 = Date.now();
+    while (!cond() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 10));
+    return cond();
+  };
+  assert.ok(await wait(() => engine.privateState('h0').idle));
+  const dock = engine.privateState('h0').dock as any;
+  assert.equal(dock.big, 'Next: Run');
+
+  // Pressing the button rolls for the full time before the result lands.
+  const started = Date.now();
+  engine.handle('h0', { type: 'game:dockPick', promptId: dock.promptId, value: 'f' });
+  assert.ok(await wait(() => engine.privateState('h0').dock.kind === 'coin'), 'the coin roll starts');
+  assert.ok(await wait(() => engine.privateState('h0').dock.kind !== 'coin' || !!engine.privateState('h0').tilePromptId, 3000));
+  assert.ok(Date.now() - started >= 250, `the roll took ${Date.now() - started}ms; it should still take about 300ms`);
+  assert.equal(e.eqNext['h0'], 'CARD', 'and the next flip is a Card');
+  engine.stop();
+});

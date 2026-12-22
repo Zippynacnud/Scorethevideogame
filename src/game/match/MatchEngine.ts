@@ -129,6 +129,10 @@ export class MatchEngine {
   private readonly host: MatchHost;
   private readonly rollMs: number;
   private mods: Modifiers = DEFAULT_MODIFIERS;
+  /** The score announcement, kept so nothing still unwinding after the game ends can replace it. */
+  private finalDock: Record<string, PlayerPrivateState['dock']> = {};
+  /** Equalizer: what each player's next flip will be. */
+  private eqNext: Record<string, CoinOutcome> = {};
   /** Flop: each player's current run of identical coin results. */
   private flopStreak: Record<string, { type: CoinOutcome | null; count: number }> = {};
   /** Flop: game-milliseconds of block each player has left. */
@@ -325,12 +329,13 @@ export class MatchEngine {
       myId: id,
       myTeam: this.matchPlayers[id]?.team ?? 'B',
       hand: this.hands[id] || [],
-      legalMoves: this.legalMovesByPlayer[id] || [],
-      tilePromptId: this.tilePromptIdByPlayer[id],
-      dock: this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' },
-      pickMode: this.pickModeByPlayer[id] || null,
-      subs: this.subsViewFor(id),
-      idle: !!this.idleByPlayer[id],
+      legalMoves: this.over ? [] : this.legalMovesByPlayer[id] || [],
+      tilePromptId: this.over ? undefined : this.tilePromptIdByPlayer[id],
+      dock:
+        (this.over && this.finalDock[id]) || this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' },
+      pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
+      subs: this.over ? null : this.subsViewFor(id),
+      idle: this.over ? false : !!this.idleByPlayer[id],
     };
   }
 
@@ -883,8 +888,21 @@ export class MatchEngine {
     return this.mods.burst ? 2 : 1;
   }
 
+  /** Equalizer: each player's own flips go Run, Card, Run, Card. The roll still plays out; only the result is fixed. */
+  private equalizerFlip(w: string): CoinOutcome {
+    const out = this.eqNext[w] ?? 'RUN';
+    this.eqNext[w] = out === 'RUN' ? 'CARD' : 'RUN';
+    return out;
+  }
+
+  /** What the Equalizer will give this player next, for the flip prompt. Empty when the modifier is off. */
+  private equalizerHint(w: string): string {
+    if (!this.mods.equalizer) return '';
+    return `Next: ${(this.eqNext[w] ?? 'RUN') === 'RUN' ? 'Run' : 'Card'}`;
+  }
+
   private async spinCoin(w: string, g: number): Promise<CoinOutcome> {
-    const out = coinFlip(pRun(this.mods));
+    const out = this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
     const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ['#7ed957', '#ff3131', '#fddc5c', '#38b6ff'];
@@ -930,6 +948,7 @@ export class MatchEngine {
   }
 
   private winGame(w: string) {
+    if (this.over) return; // a second goal at the same moment must not replace the first winner
     this.over = true;
     this.winnerId = w;
     this.winnerTeam = this.matchPlayers[w].team;
@@ -947,6 +966,7 @@ export class MatchEngine {
         sub,
         tone: onWinningTeam ? 'run' : 'card',
       };
+      this.finalDock[id] = this.dockByPlayer[id];
     }
     this.cancelAllPrompts();
     this.emit();
@@ -954,6 +974,7 @@ export class MatchEngine {
 
   /** Show each side of a Challenge its own message (and a neutral one to everyone else in Turns pace). */
   private challengeSay(ctx: ChallengeCtx, fn: SayFn) {
+    if (this.over) return;
     const { att, def, both, humans } = ctx;
     for (const id of humans) {
       const other = id === att ? def : att;
@@ -1004,9 +1025,14 @@ export class MatchEngine {
       await this.sleep(ctx.humans.length ? 850 : 550, g);
 
       if ((await this.challengeReactions(ctx)) === 'kamikaze') return;
+      // If someone scored while this challenge was unfolding, the game is over: stop here, award nothing.
+      if (this.over) return;
       const sel = await this.challengePicks(ctx);
+      if (this.over) return;
       let winner = await this.challengeCompare(ctx, sel);
+      if (this.over) return;
       if (!winner) winner = await this.challengeTieBreak(ctx);
+      if (this.over) return;
       await this.challengeAward(ctx, winner);
     } finally {
       this.busy[att] = false;
@@ -1614,7 +1640,8 @@ export class MatchEngine {
         action = await this.askDockPrompt(
           w,
           'Your move',
-          hr ? 'Flip coin, or tap a green Run card in hand for 1–2 spaces' : 'Flip the coin',
+          (hr ? 'Flip coin, or tap a green Run card in hand for 1–2 spaces' : 'Flip the coin') +
+            (this.mods.equalizer ? ` · ${this.equalizerHint(w)}` : ''),
           '',
           opts
         );
@@ -2050,7 +2077,7 @@ export class MatchEngine {
     }
     const opts: [string, string][] = [['Flip coin', 'f']];
     this.idleByPlayer[w] = true;
-    const a = await this.askDockPrompt(w, '', undefined, '', opts);
+    const a = await this.askDockPrompt(w, this.equalizerHint(w), undefined, '', opts);
     this.idleByPlayer[w] = false;
     if (a === 'offline') return;
     this.inAction[w] = true;
@@ -2138,6 +2165,8 @@ export class MatchEngine {
     this.flopStreak = {};
     this.blockMs = {};
     this.blockLoops = new Set();
+    this.eqNext = {};
+    this.finalDock = {};
     this.rollCount = 0;
     this.subsDue = false;
     this.subsOn = false;

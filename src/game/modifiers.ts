@@ -3,7 +3,7 @@
  * engine, the server (validation) and the client (menu), so the rules live in one place.
  */
 
-export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'subs' | 'rspeed' | 'portals';
+export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'subs' | 'rspeed' | 'portals' | 'equalizer';
 
 /** The speed-style modifiers cycle through these (index 0 = normal = off). */
 export const SPEED_LABELS = ['Normal', 'Fast', 'Faster', 'Slower', 'Slow'] as const;
@@ -24,6 +24,8 @@ export interface Modifiers {
   subs: boolean;
   /** The far-left and far-right tiles of each row link to each other (never up or down). */
   portals: boolean;
+  /** Each player's flips alternate Run, Card, Run, Card. No chance involved. */
+  equalizer: boolean;
   /** Index into SPEED_LABELS / ROLL_FACTORS. 0 = off. */
   rspeedIdx: number;
   /** Index into FLOP_TYPES. */
@@ -44,6 +46,7 @@ export const DEFAULT_MODIFIERS: Modifiers = {
   flop: false,
   subs: false,
   portals: false,
+  equalizer: false,
   rspeedIdx: 0,
   flopType: 0,
   flopSecsIdx: 2,
@@ -55,7 +58,7 @@ export const DEFAULT_MODIFIERS: Modifiers = {
 export const LIVE_ONLY: ReadonlySet<ModKey> = new Set<ModKey>(['flop', 'subs']);
 
 /** Modifiers whose rules are built. The menu shows the rest as "Coming soon" and the server forces them off. */
-export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'subs', 'rspeed', 'portals']);
+export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'subs', 'rspeed', 'portals', 'equalizer']);
 
 export interface ModDef {
   key: ModKey;
@@ -71,6 +74,7 @@ export const MOD_DEFS: readonly ModDef[] = [
   { key: 'greed', name: 'Greed', desc: 'Card becomes draw 2, then discard 2' },
   { key: 'flop', name: 'Flop', desc: 'Every 5 {type} in a row, block opponents for {secs} seconds' },
   { key: 'subs', name: 'Subs', desc: 'Every {every} rolls, teammates swap cards for {secs} seconds (team games)' },
+  { key: 'equalizer', name: 'Equalizer', desc: 'Flips alternate Run, Card, Run, Card. No luck' },
   { key: 'rspeed', name: 'Roll speed', desc: 'Adjust roll speed' },
   { key: 'portals', name: 'Portals', desc: 'From a side edge, jump to the same row on the opposite edge' },
 ];
@@ -91,6 +95,7 @@ export function sanitizeModifiers(raw: unknown): Modifiers {
     flop: on('flop'),
     subs: on('subs'),
     portals: on('portals'),
+    equalizer: on('equalizer'),
     rspeedIdx: IMPLEMENTED.has('rspeed') ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
     flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
     flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),
@@ -98,6 +103,12 @@ export function sanitizeModifiers(raw: unknown): Modifiers {
     subsSecsIdx: int(r.subsSecsIdx, SUBS_SECS.length, d.subsSecsIdx),
   };
   if (m.blitz && m.scout) m.scout = false; // opposite ends of the same dial
+  // Equalizer replaces the coin's randomness, so anything that leans on chance is switched off.
+  if (m.equalizer) {
+    m.blitz = false;
+    m.scout = false;
+    m.flop = false; // five identical flips in a row can never happen when flips alternate
+  }
   return m;
 }
 
@@ -131,5 +142,7 @@ export function toggleModifier(m: Modifiers, k: ModKey): Modifiers {
   else next[k] = !m[k];
   if (k === 'blitz' && next.blitz) next.scout = false;
   if (k === 'scout' && next.scout) next.blitz = false;
+  // Turning on something that conflicts with Equalizer turns Equalizer off; turning Equalizer on clears them (sanitize).
+  if ((k === 'blitz' || k === 'scout' || k === 'flop') && next[k]) next.equalizer = false;
   return sanitizeModifiers(next);
 }
