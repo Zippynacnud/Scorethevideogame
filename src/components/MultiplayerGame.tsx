@@ -143,7 +143,6 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
 
   const myTeam = self.myTeam;
   const oppTeam: Team = myTeam === 'B' ? 'T' : 'B';
-  const teammateId = match.order.find((id) => id !== self.myId && match.players[id]?.team === myTeam);
   const isHost = self.myId === match.hostId;
 
   // Build DockView combining server state + local interactive pick buttons
@@ -237,7 +236,7 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
     if (!pm) return false;
     if (pm.kind === 'discard' || pm.kind === 'tradeOffer' || pm.kind === 'tradeRespond') return true;
     if (pm.kind === 'challengePick' && pm.role) {
-      return canPlayRole(c, pm.role) || c.t === 'en';
+      return canPlayRole(c, pm.role) || (c.t === 'en' && !pm.noEnergy);
     }
     return false;
   };
@@ -305,17 +304,6 @@ export const MultiplayerGame: React.FC<MultiplayerGameProps> = ({
               </span>
               {!isMe && <small>{p.handCount}</small>}
               <TrophyRow count={trophyCount} />
-              {id === teammateId && !isOffline && (
-                <button
-                  type="button"
-                  className="tb"
-                  data-no-tap-haptic={!self.idle ? '1' : undefined}
-                  aria-label="Trade cards"
-                  onClick={() => onSend({ type: 'game:tradeRequest' })}
-                >
-                  ⇄
-                </button>
-              )}
             </span>
           );
         })}

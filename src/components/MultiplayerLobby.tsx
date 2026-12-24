@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
-import { Bot, Check, Copy, Moon, Plus, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
+import { Bot, Check, Copy, Moon, Pencil, Plus, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 import { activeModNames, type Modifiers } from '../game/modifiers';
 import type { RoomLobbyState } from '../game/mpTypes';
-import type { Difficulty, Pace, Team, ThemeMode } from '../game/types';
+import { MAX_PLAYERS, MAX_TEAM, type Difficulty, type Pace, type Team, type ThemeMode } from '../game/types';
+import { getInitialName, savePlayerName } from '../lib/ui';
 import { ColorPicker } from './ColorPicker';
 import { ModifiersModal } from './ModifiersModal';
+
+const LEVEL_NAMES: Record<Difficulty, string> = { easy: 'Easy', med: 'Med', hard: 'Hard' };
+const NEXT_LEVEL: Record<Difficulty, Difficulty> = { easy: 'med', med: 'hard', hard: 'easy' };
 
 interface MultiplayerLobbyProps {
   lobby: RoomLobbyState;
@@ -22,6 +26,10 @@ interface MultiplayerLobbyProps {
   onRemoveCpu: (cpuId: string) => void;
   onSetConfig: (cfg: { pace?: Pace; dif?: Difficulty; mods?: Modifiers }) => void;
   onStart: () => void;
+  onSetName: (name: string) => void;
+  onSetCpuLevel: (cpuId: string, dif: Difficulty) => void;
+  /** Solo play: no invite code, and Back instead of Leave. */
+  solo?: boolean;
   onLeave: () => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
@@ -43,6 +51,9 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onRemoveCpu,
   onSetConfig,
   onStart,
+  onSetName,
+  onSetCpuLevel,
+  solo = false,
   onLeave,
   onToggleTheme,
   onToggleSound,
@@ -59,13 +70,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   const teamB = lobby.players.filter((p) => p.team === 'B');
   const teamT = lobby.players.filter((p) => p.team === 'T');
   const canStart = teamB.length >= 1 && teamT.length >= 1;
-  const hasCpus = lobby.players.some((p) => !p.human);
+  const [editing, setEditing] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [name, setName] = useState(getInitialName);
+  const commitName = () => {
+    savePlayerName(name.trim());
+    onSetName(name.trim());
+  };
 
   const renderTeamCard = (team: Team, title: string) => {
     const members = team === 'B' ? teamB : teamT;
     const isMyTeam = myTeam === team;
-    const canJoinTeam = !isMyTeam && (members.length < 2 || members.some((m) => !m.human));
-    const canAddCpu = isHost && totalPlayers < 4 && members.length < 2;
+    const canJoinTeam = !isMyTeam && (members.length < MAX_TEAM || members.some((m) => !m.human));
+    const canAddCpu = isHost && totalPlayers < MAX_PLAYERS && members.length < MAX_TEAM;
 
     return (
       <div
@@ -78,7 +95,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               {title}
             </span>
             <span className="text-xs font-extrabold" style={{ color: 'var(--ink2)' }}>
-              ({members.length}/2)
+              ({members.length}/{MAX_TEAM})
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -116,26 +133,37 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </div>
           ) : (
             members.map((p) => (
+              <React.Fragment key={p.id}>
               <div
-                key={p.id}
                 className="rounded-xl px-3 py-2 flex items-center justify-between gap-2"
                 style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  className="flex flex-1 items-center gap-2 min-w-0 text-left"
+                  aria-label={p.id === myId ? 'Edit your name and color' : undefined}
+                  disabled={p.id !== myId && (p.human || !isHost)}
+                  onClick={() => {
+                    if (p.id === myId) {
+                      if (editing) commitName();
+                      setEditing(!editing);
+                    } else onSetCpuLevel(p.id, NEXT_LEVEL[p.dif || 'med']);
+                  }}
+                >
                   <span
                     className="inline-block w-3 h-3 rounded-full shrink-0"
                     style={{ background: p.color }}
                   />
                   {!p.human && <Bot size={15} style={{ color: 'var(--ink2)' }} />}
                   <span className="font-extrabold text-sm truncate" style={{ color: 'var(--ink)' }}>
-                    {p.name}
+                    {p.id === myId ? name.trim() || 'You' : p.name}
                   </span>
                   {p.id === myId && (
                     <span className="text-[11px] font-extrabold uppercase" style={{ color: 'var(--blue)' }}>
                       You
                     </span>
                   )}
-                  {p.isHost && (
+                  {p.isHost && !solo && (
                     <span className="text-[11px] font-extrabold uppercase" style={{ color: 'var(--green)' }}>
                       Host
                     </span>
@@ -145,7 +173,9 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                       Offline
                     </span>
                   )}
-                </div>
+                  {!p.human && <span className="level-pill">{LEVEL_NAMES[p.dif || 'med']}</span>}
+                  {p.id === myId && <Pencil size={13} style={{ color: 'var(--ink2)' }} />}
+                </button>
                 {!p.human && isHost && (
                   <button
                     type="button"
@@ -158,6 +188,26 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   </button>
                 )}
               </div>
+              {p.id === myId && editing && (
+                <div className="flex flex-col gap-2">
+                  <input
+                    type="text"
+                    maxLength={14}
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      savePlayerName(e.target.value);
+                    }}
+                    onBlur={commitName}
+                    onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                    placeholder="Your name"
+                    aria-label="Your name"
+                    className="name-input"
+                  />
+                  <ColorPicker value={myColor} onChange={onSetColor} takenColors={takenByHumans} compact />
+                </div>
+              )}
+              </React.Fragment>
             ))
           )}
         </div>
@@ -171,10 +221,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         <div className="flex items-center gap-2">
           <img src={LOGO_SRC} alt="Score" className="brand-logo" />
           <span className="font-extrabold text-xl tracking-tight" style={{ color: 'var(--ink)' }}>
-            Room {lobby.code}
+            {solo ? 'Solo match' : `Room ${lobby.code}`}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
+          {!solo && (
           <button
             type="button"
             className="pill gap-1"
@@ -185,6 +236,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             {copied ? <Check size={14} /> : <Copy size={14} />}
             <span>{copied ? 'Copied' : 'Invite'}</span>
           </button>
+          )}
           <button
             type="button"
             className="pill"
@@ -219,73 +271,47 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
       <main className="lobby-main flex-1 flex flex-col gap-2.5 min-h-0 overflow-auto py-2">
         <div className="lobby-teams mt-auto flex flex-col gap-2.5">
-          {renderTeamCard('B', 'Team 1')}
-          {renderTeamCard('T', 'Team 2')}
+          {renderTeamCard('B', solo ? (myTeam === 'B' ? 'Your team' : 'Opponents') : 'Team 1')}
+          {renderTeamCard('T', solo ? (myTeam === 'T' ? 'Your team' : 'Opponents') : 'Team 2')}
         </div>
 
         <div
           className="lobby-config mb-auto rounded-2xl p-3 flex flex-col gap-2"
           style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
         >
-          <div>
-            <span className="sheet-label" style={{ marginTop: 0 }}>
-              Your color
+          <button
+            type="button"
+            className="settings-row"
+            aria-expanded={configOpen}
+            onClick={() => setConfigOpen(!configOpen)}
+          >
+            <span>Match settings</span>
+            <span>
+              {lobby.pace} · {modCount ? `${modCount} modifier${modCount > 1 ? 's' : ''}` : 'No modifiers'}
             </span>
-            <ColorPicker value={myColor} onChange={onSetColor} takenColors={takenByHumans} compact />
-          </div>
-
-          <div>
-            <span className="sheet-label" style={{ marginTop: 2 }}>
-              Pace
-            </span>
-            <div className="seg">
-              {(['Live', 'Turns'] as const).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  disabled={!isHost}
-                  className={lobby.pace === v ? 'on' : ''}
-                  style={!isHost ? { opacity: lobby.pace === v ? 1 : 0.55, cursor: 'default' } : undefined}
-                  onClick={() => isHost && onSetConfig({ pace: v })}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {hasCpus && (
-            <div>
-              <span className="sheet-label" style={{ marginTop: 2 }}>
-                CPU level
-              </span>
+          </button>
+          {configOpen && (
+            <>
               <div className="seg">
-                {(['easy', 'med', 'hard'] as const).map((v) => (
+                {(['Live', 'Turns'] as const).map((v) => (
                   <button
                     key={v}
                     type="button"
                     disabled={!isHost}
-                    className={lobby.dif === v ? 'on' : ''}
-                    style={!isHost ? { opacity: lobby.dif === v ? 1 : 0.55, cursor: 'default' } : undefined}
-                    onClick={() => isHost && onSetConfig({ dif: v })}
+                    className={lobby.pace === v ? 'on' : ''}
+                    onClick={() => onSetConfig({ pace: v })}
                   >
-                    {v === 'easy' ? 'Easy' : v === 'med' ? 'Med' : 'Hard'}
+                    {v}
                   </button>
                 ))}
               </div>
-            </div>
+              <div className="seg">
+                <button type="button" onClick={() => setModsOpen(true)}>
+                  {isHost ? 'Edit modifiers' : 'View modifiers'}
+                </button>
+              </div>
+            </>
           )}
-
-          <div>
-            <span className="sheet-label" style={{ marginTop: 2 }}>
-              Modifiers
-            </span>
-            <div className="seg">
-              <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
-                {isHost ? (modCount ? `${modCount} on · Edit` : 'Off · Edit') : modCount ? `${modCount} on · View` : 'Off'}
-              </button>
-            </div>
-          </div>
 
           {errorMsg && (
             <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
@@ -320,7 +346,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           style={{ minHeight: 44, fontSize: 15 }}
           onClick={onLeave}
         >
-          Leave Room
+          {solo ? 'Back' : 'Leave Room'}
         </button>
       </div>
 

@@ -1,37 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { FORMAT_DESC, type Difficulty, type GameFormat, type Pace, type ThemeMode } from '../game/types';
+import type { Pace, ThemeMode } from '../game/types';
 import { ColorPicker } from './ColorPicker';
 import { QuickToggles } from './QuickToggles';
 
 interface SettingsModalProps {
   open: boolean;
-  fmt: GameFormat;
   pace: Pace;
-  dif: Difficulty;
   playerColor: string;
   theme: ThemeMode;
   soundOn: boolean;
   hapticOn: boolean;
-  onChangeDif: (d: Difficulty) => void;
   onChangeColor: (c: string) => void;
   onChangeTheme: (t: ThemeMode) => void;
   onChangeSound: (on: boolean) => void;
   onChangeHaptic: (on: boolean) => void;
   onClose: () => void;
-  onNewGame: (newFmt: GameFormat, newPace: Pace) => void;
+  onNewGame: (newPace: Pace) => void;
   onMainMenu: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  fmt,
   pace,
-  dif,
   playerColor,
   theme,
   soundOn,
   hapticOn,
-  onChangeDif,
   onChangeColor,
   onChangeTheme,
   onChangeSound,
@@ -40,15 +34,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNewGame,
   onMainMenu,
 }) => {
-  const [pendFmt, setPendFmt] = useState<GameFormat>(fmt);
   const [pendPace, setPendPace] = useState<Pace>(pace);
 
   useEffect(() => {
     if (open) {
-      setPendFmt(fmt);
       setPendPace(pace);
     }
-  }, [open, fmt, pace]);
+  }, [open, pace]);
 
   if (!open) return null;
 
@@ -64,23 +56,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="settings-grid">
           <div className="settings-col">
-            <div>
-              <span className="sheet-label">Game format</span>
-              <div className="seg">
-                {(['1v1', '1v2', '2v1', '2v2'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={pendFmt === v ? 'on' : ''}
-                    onClick={() => setPendFmt(v)}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
-              <p className="note">{FORMAT_DESC[pendFmt]}</p>
-            </div>
-
             <div>
               <span className="sheet-label">Pace</span>
               <div className="seg">
@@ -112,22 +87,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="settings-col">
             <div>
-              <span className="sheet-label">CPU level</span>
-              <div className="seg">
-                {(['easy', 'med', 'hard'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={dif === v ? 'on' : ''}
-                    onClick={() => onChangeDif(v)}
-                  >
-                    {v === 'easy' ? 'Easy' : v === 'med' ? 'Med' : 'Hard'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
               <span className="sheet-label">Your color</span>
               <ColorPicker value={playerColor} onChange={onChangeColor} compact />
             </div>
@@ -143,7 +102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button type="button" className="flip alt" onClick={onClose}>
               Close
             </button>
-            <button type="button" className="flip" onClick={() => onNewGame(pendFmt, pendPace)}>
+            <button type="button" className="flip" onClick={() => onNewGame(pendPace)}>
               New game
             </button>
           </div>

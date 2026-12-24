@@ -1,3 +1,4 @@
+import type { CardType } from './types.ts';
 import type { Modifiers } from './modifiers';
 import type { Card, CoinOutcome, Difficulty, DockView, Pace, PlayerMeta, Team } from './types';
 
@@ -9,6 +10,8 @@ export interface LobbyPlayer {
   color: string;
   connected: boolean;
   isHost: boolean;
+  /** A CPU's own level. */
+  dif?: Difficulty;
 }
 
 export interface RoomLobbyState {
@@ -71,12 +74,23 @@ export interface PlayerPrivateState {
   myTeam: Team;
   hand: Card[];
   legalMoves: string[];
+  /** Card requests within this player's team. Never includes anything about opponents. */
+  team: {
+    requests: CardType[];
+    mates: Record<string, CardType[]>;
+    /** Set while a teammate's card is waiting to be paid back. */
+    owe: null | { toId: string; gotCardId: number };
+    /** The teammate who still has to send a card back to this player. */
+    waitingOn: string | null;
+  };
   tilePromptId?: string;
   dock: ServerDockView;
   pickMode: null | {
     promptId: string;
     kind: 'discard' | 'challengePick' | 'tradeOffer' | 'tradeRespond';
     role?: 'atk' | 'def';
+    /** Dread: Energy cards can't be picked for this Challenge. */
+    noEnergy?: boolean;
     requiredCount?: number;
     fromName?: string;
   };
@@ -93,6 +107,8 @@ export type ClientMessage =
   | { type: 'lobby:setColor'; color: string }
   | { type: 'lobby:addCpu'; team: Team }
   | { type: 'lobby:removeCpu'; cpuId: string }
+  | { type: 'lobby:setCpuLevel'; cpuId: string; dif: Difficulty }
+  | { type: 'lobby:setName'; name: string }
   | { type: 'lobby:setConfig'; pace?: Pace; dif?: Difficulty; mods?: Modifiers }
   | { type: 'lobby:start' }
   | { type: 'lobby:rematch' }
@@ -101,7 +117,9 @@ export type ClientMessage =
   | { type: 'game:tilePick'; promptId: string; tileKey: string }
   | { type: 'game:cardPick'; promptId: string; cardIds: number[] }
   | { type: 'game:playRunCard'; cardId?: number }
-  | { type: 'game:tradeRequest' }
+  | { type: 'game:request'; cardTypes: CardType[] }
+  | { type: 'game:send'; toId: string; cardId: number }
+  | { type: 'game:sendBack'; cardId: number }
   | { type: 'game:tradeRespond'; promptId: string; accept: boolean; cardIds: number[] }
   | { type: 'game:subsOffer'; cardIds: number[] }
   | { type: 'game:subsWant'; cardIds: number[] }

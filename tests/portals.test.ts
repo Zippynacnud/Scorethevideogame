@@ -1,6 +1,7 @@
+import { DEFAULT_MODIFIERS } from '../src/game/modifiers.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PORTAL_TILES, TILES, getLegalMoves, hexDist, portalDist, portalTwin } from '../src/game/board.ts';
+import { PORTAL_TILES, TILES, getLegalMoves, returnTiles, hexDist, portalDist, portalTwin } from '../src/game/board.ts';
 import { MatchEngine, type MatchHost } from '../src/game/match/MatchEngine.ts';
 import { sanitizeModifiers } from '../src/game/modifiers.ts';
 
@@ -202,4 +203,54 @@ test('a whole CPU match plays out with Portals on, in both paces', async () => {
     assert.ok(engine.isOver, `${pace} match finishes`);
     engine.stop();
   }
+});
+
+test('a player sent back takes an open corner, then a corner with room, then a tile beside one', () => {
+  assert.deepEqual(returnTiles('B', ['0,11']), ['6,11']);
+  assert.deepEqual(returnTiles('B', ['0,11', '0,11', '6,11']), ['6,11']);
+  const full = ['0,11', '0,11', '6,11', '6,11'];
+  const beside = returnTiles('B', full);
+  assert.ok(beside.length > 0);
+  for (const k of beside) assert.ok(hexDist(k, '0,11') === 1 || hexDist(k, '6,11') === 1);
+  assert.ok(!returnTiles('B', [...full, beside[0]]).includes(beside[0]), 'only empty tiles');
+});
+
+test('a three-player team starts on both corners and in front of goal, and can pick a trade partner', async () => {
+  const engine = new MatchEngine(
+    { isConnected: () => true, stateChanged: () => {}, meta: () => ({ code: 'T', hostId: 'b1' }), sound: () => {}, toast: () => {}, chipFlash: () => {}, confetti: () => {} },
+    { timeScale: 0.002, rollMs: 1 }
+  );
+  const players = ['b1', 'b2', 'b3', 't1'].map((id) => ({
+    id, team: id[0] === 'b' ? ('B' as const) : ('T' as const), human: false, name: 'CPU', color: '#38b6ff',
+  }));
+  engine.start({ players, pace: 'Turns', dif: 'med', mods: DEFAULT_MODIFIERS });
+  const { pos } = engine.publicState();
+  assert.deepEqual([pos.b1, pos.b2, pos.b3].sort(), ['0,11', '3,10', '6,11']);
+  assert.equal(pos.t1, '3,2');
+  assert.deepEqual((engine as any).teammates('b1').sort(), ['b2', 'b3']);
+  const t0 = Date.now();
+  while (!engine.isOver && Date.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(engine.isOver, 'a 3v1 CPU match finishes');
+  engine.stop();
+});
+
+test('tiles offered for a Run update when another player moves away', () => {
+  const engine = new MatchEngine(
+    { isConnected: () => true, stateChanged: () => {}, meta: () => ({ code: 'T', hostId: 'b1' }), sound: () => {}, toast: () => {}, chipFlash: () => {}, confetti: () => {} },
+    { timeScale: 0.002, rollMs: 1 }
+  );
+  const players = ['b1', 'b2', 't1'].map((id) => ({
+    id, team: id[0] === 'b' ? ('B' as const) : ('T' as const), human: true, name: id, color: '#38b6ff',
+  }));
+  engine.start({ players, pace: 'Live', dif: 'med', mods: DEFAULT_MODIFIERS });
+  const e = engine as any;
+  e.pos.b1 = '0,11';
+  e.pos.b2 = '0,9'; // a teammate, so the tile is blocked
+  void e.pickTilePrompt('b1', ['1,10'], 1);
+  e.emit();
+  assert.ok(!engine.privateState('b1').legalMoves.includes('0,9'));
+  e.pos.b2 = '0,7';
+  e.emit();
+  assert.ok(engine.privateState('b1').legalMoves.includes('0,9'));
+  engine.stop();
 });

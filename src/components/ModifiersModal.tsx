@@ -1,3 +1,4 @@
+import { useBackLayer } from '../hooks/useBackLayer';
 import React, { useState } from 'react';
 import {
   ArrowLeftRight,
@@ -7,6 +8,7 @@ import {
   Copy,
   Eye,
   Gauge,
+  Ghost,
   Orbit,
   Repeat,
   Timer,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MODIFIERS,
+  DREAD_ZONES,
   FLOP_SECS,
   FLOP_TYPES,
   IMPLEMENTED,
@@ -40,6 +43,7 @@ const ICONS: Record<ModKey, LucideIcon> = {
   rspeed: Gauge,
   portals: Orbit,
   equalizer: Repeat,
+  dread: Ghost,
 };
 
 const PER_PAGE = 4;
@@ -54,13 +58,14 @@ interface ModifiersModalProps {
   onClose: () => void;
 }
 
-type BlankKey = 'flopType' | 'flopSecsIdx' | 'subsEveryIdx' | 'subsSecsIdx';
+type BlankKey = 'flopType' | 'flopSecsIdx' | 'subsEveryIdx' | 'subsSecsIdx' | 'dreadZoneIdx';
 
 const BLANK_LENS: Record<BlankKey, number> = {
   flopType: FLOP_TYPES.length,
   flopSecsIdx: FLOP_SECS.length,
   subsEveryIdx: SUBS_EVERY.length,
   subsSecsIdx: SUBS_SECS.length,
+  dreadZoneIdx: DREAD_ZONES.length,
 };
 
 /** Description text split into plain text and tappable blanks. */
@@ -71,6 +76,7 @@ function describe(
   onBlank: ((k: BlankKey) => void) | null
 ): React.ReactNode[] {
   const fill: Record<string, [BlankKey, string]> = {
+    '{zone}': ['dreadZoneIdx', DREAD_ZONES[m.dreadZoneIdx]],
     '{type}': ['flopType', FLOP_TYPES[m.flopType]],
     '{secs}':
       key === 'flop'
@@ -78,7 +84,7 @@ function describe(
         : ['subsSecsIdx', String(SUBS_SECS[m.subsSecsIdx])],
     '{every}': ['subsEveryIdx', String(SUBS_EVERY[m.subsEveryIdx])],
   };
-  return desc.split(/(\{type\}|\{secs\}|\{every\})/).map((part, i) => {
+  return desc.split(/(\{type\}|\{secs\}|\{every\}|\{zone\})/).map((part, i) => {
     const f = fill[part];
     if (!f) return part;
     const [bk, label] = f;
@@ -108,6 +114,7 @@ function badge(key: ModKey, m: Modifiers, soon: boolean, turnsOnly: boolean): st
 }
 
 export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, readOnly = false, live = true, onClose }) => {
+  useBackLayer(true, onClose);
   const [page, setPage] = useState(0);
   const pages = Math.ceil(MOD_DEFS.length / PER_PAGE);
   const editable = !readOnly && !!onChange;

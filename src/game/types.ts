@@ -7,13 +7,6 @@ export interface Card {
 }
 
 export type Team = 'B' | 'T';
-export type GameFormat = '1v1' | '1v2' | '2v1' | '2v2';
-export const FORMAT_DESC: Record<GameFormat, string> = {
-  '1v1': 'Classic duel: you vs one CPU opponent',
-  '1v2': 'You solo vs two CPU opponents',
-  '2v1': 'You and a CPU teammate vs one opponent',
-  '2v2': 'Two teams of two · swap cards with your teammate',
-};
 export type Difficulty = 'easy' | 'med' | 'hard';
 export type Pace = 'Live' | 'Turns';
 export type ThemeMode = 'light' | 'dark';
@@ -60,3 +53,13 @@ export type DockView =
   | { kind: 'countdown'; count: number }
   | { kind: 'reveal'; title: string; oppName: string; oppCards: Card[]; oppTotal: number; myCards: Card[]; myTotal: number }
   | { kind: 'tradeResult'; count: number; received: Card[] };
+
+/** How many card types a player can flag as needed at once. */
+export const MAX_REQUESTS = 2;
+export const CARD_TYPE_NAMES: Record<CardType, string> = {
+  atk: 'Attack', def: 'Defense', mid: 'Midfielder', en: 'Energy', run: 'Run', yel: 'Yellow', red: 'Red',
+};
+
+/** Online room limits. */
+export const MAX_TEAM = 3;
+export const MAX_PLAYERS = MAX_TEAM * 2;

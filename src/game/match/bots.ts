@@ -97,7 +97,9 @@ export function botChooseMove(
   busy: Record<string, boolean>,
   dif: Difficulty,
   hand?: Card[],
-  portals = false
+  portals = false,
+  /** Dread: is this player barred from Energy on this tile? */
+  noEnergy: (p: string, tile: string) => boolean = () => false
 ): string {
   const d = DIFFICULTY_CFG[dif];
   const dist = portals ? portalDist : hexDist;
@@ -138,7 +140,14 @@ export function botChooseMove(
   }
 
   // Otherwise hunt Challenges or advance toward foes
-  if (hits.length && Math.random() < hitChance(hand, dif)) return pickRandom(hits);
+  if (hits.length) {
+    const k = pickRandom(hits);
+    const usable = hand && noEnergy(w, k) ? hand.filter((c) => c.t !== 'en') : hand;
+    // Keener when the target would be the one without Energy (Easy CPUs don't notice).
+    const exposed = occ(k).some((p) => players[p].team !== T && noEnergy(p, k));
+    const edge = exposed ? 1 + 0.3 * HAND_AWARENESS[dif] : 1;
+    if (Math.random() < Math.min(1, hitChance(usable, dif) * edge)) return k;
+  }
   const activeFoes = foes.filter((e) => !busy[e] && players[e].connected !== false);
   if (activeFoes.length && Math.random() < d.near) {
     return argmin(legal, (k) => Math.min(...activeFoes.map((e) => dist(k, pos[e]))));

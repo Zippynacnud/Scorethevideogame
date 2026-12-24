@@ -1,3 +1,4 @@
+import { CardIcon, TeamBar } from './TeamBar';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canPlayRole } from '../game/cards';
 import { rollFactor } from '../game/modifiers';
@@ -138,7 +139,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
   const myTeam = self.myTeam;
   const oppTeam: Team = myTeam === 'B' ? 'T' : 'B';
-  const teammateId = match.order.find((id) => id !== self.myId && match.players[id]?.team === myTeam);
+  const teammateIds = match.order.filter((id) => id !== self.myId && match.players[id]?.team === myTeam);
   const isHost = self.myId === match.hostId;
 
   // Build DockView combining server state + local interactive pick buttons
@@ -233,7 +234,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     if (!pm) return false;
     if (pm.kind === 'discard' || pm.kind === 'tradeOffer' || pm.kind === 'tradeRespond') return true;
     if (pm.kind === 'challengePick' && pm.role) {
-      return canPlayRole(c, pm.role) || c.t === 'en';
+      return canPlayRole(c, pm.role) || (c.t === 'en' && !pm.noEnergy);
     }
     return false;
   };
@@ -283,15 +284,25 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     }
   }, [self.pickMode, self.subs, self.hand, canTapRunCard, onSend]);
 
+  const [sendId, setSendId] = useState<number | null>(null);
+  // Lower the picked card once it can't be sent: the request went away, the card left the hand,
+  // a card prompt took over, or this player now owes or is owed a card.
+  const canStillSend =
+    !self.pickMode &&
+    !self.team.owe &&
+    !self.team.waitingOn &&
+    self.hand.some((c) => c.id === sendId && Object.values(self.team.mates).some((types) => types.includes(c.t)));
+  if (sendId !== null && !canStillSend) setSendId(null);
+
   const renderPlayerStrip = (team: Team, slotClass: string) => {
     const ids = match.order.filter((id) => match.players[id]?.team === team);
     return (
-      <div className={`side-strip ${slotClass}`}>
+      <div className={`side-strip ${slotClass}${ids.length > 2 ? ' three' : ''}`}>
         {ids.map((id) => {
           const p = match.players[id];
           const fl = chipFlash[id];
           const isMe = id === self.myId;
-          const displayName = isMe ? 'You' : p.n;
+          const displayName = isMe && (p.n === 'Player' || !p.n) ? 'You' : p.n;
           const isOffline = Boolean(p.human && !p.connected);
           const trophyCount = match.trophies[id] || 0;
           const hasThree = !isOffline && trophyCount >= 3;
@@ -306,16 +317,8 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 {isOffline && !fl?.label && <em className="nm-off">Off</em>}
               </span>
               <TrophyRow count={trophyCount} />
-              {id === teammateId && !isOffline && !(match.live && match.mods.subs) && (
-                <button
-                  type="button"
-                  className="tb"
-                  data-no-tap-haptic={!self.idle ? '1' : undefined}
-                  aria-label="Trade cards"
-                  onClick={() => onSend({ type: 'game:tradeRequest' })}
-                >
-                  ⇄
-                </button>
+              {teammateIds.includes(id) && (self.team.mates[id]?.length ?? 0) > 0 && (
+                <em className="need">! {self.team.mates[id].map((t) => <CardIcon key={t} type={t} />)}</em>
               )}
             </span>
           );
@@ -371,6 +374,16 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
         {renderPlayerStrip(myTeam, 'strip-me')}
 
+        {teammateIds.length > 0 && (
+          <TeamBar
+            team={self.team}
+            names={Object.fromEntries(teammateIds.map((id, i) => [id, `${match.players[id].n}`]))}
+            card={self.hand.find((c) => c.id === sendId) || null}
+            onSend={onSend}
+            onDone={() => setSendId(null)}
+          />
+        )}
+
         <DockPanel view={dockView} rollMs={rollMs} paused={paused} />
 
         <div
@@ -380,18 +393,34 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         >
           {self.hand.map((c) => {
             const runReady = canTapRunCard(c);
-            const pickable = canPickCard(c) || runReady || Boolean(self.subs);
+            const asked = Object.values(self.team.mates).some((types) => types.includes(c.t));
+            const owing = Boolean(self.team.owe && !self.pickMode && self.team.owe.gotCardId !== c.id);
+            const pickable = canPickCard(c) || runReady || Boolean(self.subs) || owing || (asked && !self.pickMode);
             return (
               <PlayingCard
                 key={c.id}
                 card={c}
                 pickable={pickable}
                 runReady={runReady}
-                selected={selIds.includes(c.id) || Boolean(self.subs?.myOffer.includes(c.id))}
-                wanted={Boolean(self.subs?.mateWant.includes(c.id))}
+                selected={c.id === sendId || selIds.includes(c.id) || Boolean(self.subs?.myOffer.includes(c.id))}
+                wanted={asked || Boolean(self.subs?.mateWant.includes(c.id))}
                 dimmed={Boolean(self.pickMode && !canPickCard(c))}
                 enterDelayMs={enterDelays.get(c.id)}
-                onClick={pickable ? handleCardClick : undefined}
+                onClick={
+                  !pickable
+                    ? undefined
+                    : owing
+                      ? () => onSend({ type: 'game:sendBack', cardId: c.id })
+                      : asked && !self.pickMode
+                        ? // First tap picks it to send; a second tap on a Run card still plays it.
+                          (...a: Parameters<typeof handleCardClick>) => {
+                            if (sendId === c.id && runReady) {
+                              setSendId(null);
+                              handleCardClick(...a);
+                            } else setSendId(sendId === c.id ? null : c.id);
+                          }
+                        : handleCardClick
+                }
               />
             );
           })}

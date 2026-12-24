@@ -3,7 +3,10 @@
  * engine, the server (validation) and the client (menu), so the rules live in one place.
  */
 
-export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'subs' | 'rspeed' | 'portals' | 'equalizer';
+export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'subs' | 'rspeed' | 'portals' | 'equalizer' | 'dread';
+
+/** Dread depth: which of the opponent's tiles block Energy. */
+export const DREAD_ZONES = ['red and orange', 'red'] as const;
 
 /** The speed-style modifiers cycle through these (index 0 = normal = off). */
 export const SPEED_LABELS = ['Normal', 'Fast', 'Faster', 'Slower', 'Slow'] as const;
@@ -26,6 +29,10 @@ export interface Modifiers {
   portals: boolean;
   /** Each player's flips alternate Run, Card, Run, Card. No chance involved. */
   equalizer: boolean;
+  /** No Energy cards for a player challenging in enemy territory. */
+  dread: boolean;
+  /** Index into DREAD_ZONES. */
+  dreadZoneIdx: number;
   /** Index into SPEED_LABELS / ROLL_FACTORS. 0 = off. */
   rspeedIdx: number;
   /** Index into FLOP_TYPES. */
@@ -47,6 +54,8 @@ export const DEFAULT_MODIFIERS: Modifiers = {
   subs: false,
   portals: false,
   equalizer: false,
+  dread: false,
+  dreadZoneIdx: 0,
   rspeedIdx: 0,
   flopType: 0,
   flopSecsIdx: 2,
@@ -58,7 +67,7 @@ export const DEFAULT_MODIFIERS: Modifiers = {
 export const LIVE_ONLY: ReadonlySet<ModKey> = new Set<ModKey>(['flop', 'subs']);
 
 /** Modifiers whose rules are built. The menu shows the rest as "Coming soon" and the server forces them off. */
-export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'subs', 'rspeed', 'portals', 'equalizer']);
+export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'rspeed', 'portals', 'equalizer', 'dread']);
 
 export interface ModDef {
   key: ModKey;
@@ -73,10 +82,10 @@ export const MOD_DEFS: readonly ModDef[] = [
   { key: 'burst', name: 'Burst', desc: 'Run becomes 1 or 2 spaces' },
   { key: 'greed', name: 'Greed', desc: 'Card becomes draw 2, then discard 2' },
   { key: 'flop', name: 'Flop', desc: 'Every 5 {type} in a row, block opponents for {secs} seconds' },
-  { key: 'subs', name: 'Subs', desc: 'Every {every} rolls, teammates swap cards for {secs} seconds (team games)' },
   { key: 'equalizer', name: 'Equalizer', desc: 'Flips alternate Run, Card, Run, Card. No luck' },
   { key: 'rspeed', name: 'Roll speed', desc: 'Adjust roll speed' },
   { key: 'portals', name: 'Portals', desc: 'From a side edge, jump to the same row on the opposite edge' },
+  { key: 'dread', name: 'Dread', desc: 'No Energy for you on enemy {zone} tiles' },
 ];
 
 const int = (v: unknown, len: number, fallback: number): number =>
@@ -96,6 +105,8 @@ export function sanitizeModifiers(raw: unknown): Modifiers {
     subs: on('subs'),
     portals: on('portals'),
     equalizer: on('equalizer'),
+    dread: on('dread'),
+    dreadZoneIdx: int(r.dreadZoneIdx, DREAD_ZONES.length, d.dreadZoneIdx),
     rspeedIdx: IMPLEMENTED.has('rspeed') ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
     flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
     flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),

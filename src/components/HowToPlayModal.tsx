@@ -117,8 +117,8 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
             </div>
             <div className="guide-subhead">Optional · Team Modes</div>
             <p className="guide-copy m-0 leading-snug">
-              At any time outside of a Challenge, you can trade individual cards with your teammate, as long as you both
-              stay at 5 cards in hand.
+              Teammates share cards by request. Flag up to two card types you need; a teammate can send you one,
+              and you send any other card back.
             </p>
           </section>
         </div>

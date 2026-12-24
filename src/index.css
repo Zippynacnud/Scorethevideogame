@@ -2122,3 +2122,42 @@ button {
     animation: none;
   }
 }
+
+/* Nine formats: two rows, so Play stays on screen. */
+.seg.seg-fmt {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+/* Teams of three: name on one line, trophies and trade button beneath, so three chips fit a phone. */
+.side-strip.three .chip {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 2px;
+}
+.side-strip.three .nm {
+  flex-basis: 100%;
+  justify-content: center;
+}
+
+/* Team card requests */
+.team-bar { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; font-size: 13px; }
+.team-btn { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 2px solid currentColor; background: none; color: inherit; font: inherit; font-weight: 800; }
+.team-btn.send, .team-btn[aria-pressed='true'] { background: #7c5cff; border-color: #7c5cff; color: #fff; }
+.team-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 20; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 10px; border-radius: 16px; background: #fff; color: #333; box-shadow: 0 6px 24px rgb(0 0 0 / 0.25); }
+.need { flex-basis: 100%; text-align: center; font-style: normal; font-size: 11px; font-weight: 800; color: #7c5cff; }
+.side-strip .chip:has(.need) { flex-wrap: wrap; justify-content: center; }
+
+/* Request icons sit on a white tile so they read in light and dark, selected or not. */
+.card-ico { display: inline-block; box-sizing: border-box; width: 22px; height: 26px; padding: 3px; margin: 0 2px; vertical-align: middle; object-fit: contain; background: #fff; border: 1px solid #ccc; border-radius: 5px; }
+.card-ico.run { background: var(--run); }
+.card-ico.yel { background: var(--yellow); }
+.card-ico.red { background: var(--red); }
+.team-btn.pick-type { min-width: 52px; min-height: 40px; padding: 4px 8px; }
+
+/* Setup screen */
+.level-pill { margin-left: auto; padding: 1px 8px; border-radius: 999px; border: 1.5px solid var(--line); font-size: 11px; font-weight: 800; color: var(--ink2); }
+.name-input { width: 100%; padding: 8px 12px; border-radius: 12px; border: 2px solid var(--line); background: var(--bg); color: var(--ink); font-size: 16px; font-weight: 800; }
+.settings-row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 800; color: var(--ink); }
+.settings-row span:last-child { color: var(--ink2); }

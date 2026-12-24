@@ -1,15 +1,17 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { StartMenu } from './components/StartMenu';
-import { DEFAULT_MODIFIERS, type Modifiers } from './game/modifiers';
 import { fx } from './game/sound';
-import type { Difficulty, GameFormat, Pace, ThemeMode } from './game/types';
+import type { Pace, ThemeMode } from './game/types';
 import { useMultiplayerClient } from './hooks/useMultiplayerClient';
 import { useSoloMatch } from './hooks/useSoloMatch';
+import { useBackLayer } from './hooks/useBackLayer';
+import { SOLO_ID, useSoloSetup } from './hooks/useSoloSetup';
 import { useToast } from './hooks/useToast';
 import {
   ROLL_MS,
   getInitialColor,
   getInitialHaptic,
+  getInitialName,
   getInitialRoomCode,
   getInitialTheme,
   type Screen,
@@ -28,10 +30,7 @@ const SettingsModal = lazy(() => loadSettings().then((m) => ({ default: m.Settin
 export default function App() {
   const [screen, setScreen] = useState<Screen>('menu');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [fmt, setFmt] = useState<GameFormat>('1v1');
   const [pace, setPace] = useState<Pace>('Live');
-  const [dif, setDif] = useState<Difficulty>('med');
-  const [mods, setMods] = useState<Modifiers>(DEFAULT_MODIFIERS);
   const [playerColor, setPlayerColor] = useState<string>(getInitialColor);
   const [soundOn, setSoundOn] = useState(true);
   const [hapticOn, setHapticOn] = useState<boolean>(getInitialHaptic);
@@ -43,14 +42,15 @@ export default function App() {
   const mp = useMultiplayerClient({ showToast, setScreen });
 
   const [gameKey, setGameKey] = useState(0);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [soloName, setSoloName] = useState(getInitialName);
+  const setup = useSoloSetup(soloName, playerColor);
 
   const solo = useSoloMatch({
     showToast,
-    dif,
     playerColor,
     onExit: () => setScreen('menu'),
-    onStarted: (nextFmt, nextLive) => {
-      setFmt(nextFmt);
+    onStarted: (nextLive) => {
       setPace(nextLive ? 'Live' : 'Turns');
       setSettingsOpen(false);
       setGuideOpen(false);
@@ -131,11 +131,22 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, []);
 
-  // Pause the single-player match while Settings / How to Play is open
+  // Android Back: step out one level at a time. Leaving a match or a room asks first.
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const inRoom = screen === 'mpLobby' || screen === 'mpPlaying';
+  const askLeave = () => setConfirmLeave(true);
+  useBackLayer(screen === 'menu' && setupOpen, () => setSetupOpen(false));
+  useBackLayer(screen === 'playing' || inRoom, askLeave);
+  useBackLayer(settingsOpen, () => setSettingsOpen(false));
+  useBackLayer(guideOpen, () => setGuideOpen(false));
+  useBackLayer(confirmLeave, () => setConfirmLeave(false));
+  useEffect(() => setConfirmLeave(false), [screen]);
+
+  // Pause the single-player match while Settings, How to Play or the leave question is open
   const { setPaused } = solo;
   useEffect(() => {
-    setPaused(screen === 'playing' && (settingsOpen || guideOpen));
-  }, [setPaused, screen, settingsOpen, guideOpen]);
+    setPaused(screen === 'playing' && (settingsOpen || guideOpen || confirmLeave));
+  }, [setPaused, screen, settingsOpen, guideOpen, confirmLeave]);
 
   const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
   const toggleSound = () => {
@@ -160,43 +171,59 @@ export default function App() {
     <>
       <Suspense fallback={null}>
         {screen === 'menu' ? (
-          <StartMenu
-            fmt={fmt}
-            pace={pace}
-            dif={dif}
-            mods={mods}
-            playerColor={playerColor}
-            theme={theme}
-            soundOn={soundOn}
-            hapticOn={hapticOn}
-            initialRoomCode={initialRoomCode}
-            mpConnecting={mp.connecting}
-            mpError={mp.error}
-            savedSession={mp.savedSession}
-            onChangeFmt={setFmt}
-            onChangePace={setPace}
-            onChangeDif={setDif}
-            onChangeMods={setMods}
-            onChangeColor={setPlayerColor}
-            onToggleTheme={toggleTheme}
-            onToggleSound={toggleSound}
-            onToggleHaptic={toggleHaptic}
-            onPlay={() => solo.start(fmt, pace === 'Live', mods)}
-            onHowToPlay={() => setGuideOpen(true)}
-            onCreateRoom={(name) => {
-              fx.ac();
-              mp.createRoom(name, playerColor, mods);
-            }}
-            onJoinRoom={(code, name) => {
-              fx.ac();
-              mp.joinRoom(code, name, playerColor);
-            }}
-            onRejoinSession={() => {
-              fx.ac();
-              mp.rejoinSavedSession();
-            }}
-            onDismissSavedSession={mp.dismissSavedSession}
-          />
+          setupOpen ? (
+            <MultiplayerLobby
+              solo
+              lobby={setup.lobby}
+              myId={SOLO_ID}
+              theme={theme}
+              soundOn={soundOn}
+              hapticOn={hapticOn}
+              copied={false}
+              errorMsg={null}
+              onCopyLink={() => {}}
+              onSwitchTeam={setup.switchTeam}
+              onSetColor={setPlayerColor}
+              onSetName={setSoloName}
+              onAddCpu={setup.addCpu}
+              onRemoveCpu={setup.removeCpu}
+              onSetCpuLevel={setup.setCpuLevel}
+              onSetConfig={setup.setConfig}
+              onStart={() => solo.start(setup.players, setup.live, setup.mods)}
+              onLeave={() => setSetupOpen(false)}
+              onToggleTheme={toggleTheme}
+              onToggleSound={toggleSound}
+              onToggleHaptic={toggleHaptic}
+            />
+          ) : (
+            <StartMenu
+              theme={theme}
+              soundOn={soundOn}
+              hapticOn={hapticOn}
+              initialRoomCode={initialRoomCode}
+              mpConnecting={mp.connecting}
+              mpError={mp.error}
+              savedSession={mp.savedSession}
+              onToggleTheme={toggleTheme}
+              onToggleSound={toggleSound}
+              onToggleHaptic={toggleHaptic}
+              onPlaySolo={() => setSetupOpen(true)}
+              onHowToPlay={() => setGuideOpen(true)}
+              onCreateRoom={(name) => {
+                fx.ac();
+                mp.createRoom(name, playerColor, setup.mods);
+              }}
+              onJoinRoom={(code, name) => {
+                fx.ac();
+                mp.joinRoom(code, name, playerColor);
+              }}
+              onRejoinSession={() => {
+                fx.ac();
+                mp.rejoinSavedSession();
+              }}
+              onDismissSavedSession={mp.dismissSavedSession}
+            />
+          )
         ) : screen === 'mpLobby' && mp.lobby ? (
           <MultiplayerLobby
             lobby={mp.lobby}
@@ -216,6 +243,8 @@ export default function App() {
             onRemoveCpu={(cpuId) => mp.send({ type: 'lobby:removeCpu', cpuId })}
             onSetConfig={(cfg) => mp.send({ type: 'lobby:setConfig', ...cfg })}
             onStart={() => mp.send({ type: 'lobby:start' })}
+            onSetName={(name) => mp.send({ type: 'lobby:setName', name })}
+            onSetCpuLevel={(cpuId, dif) => mp.send({ type: 'lobby:setCpuLevel', cpuId, dif })}
             onLeave={mp.leaveRoom}
             onToggleTheme={toggleTheme}
             onToggleSound={toggleSound}
@@ -241,7 +270,7 @@ export default function App() {
           <GameScreen
             key={gameKey}
             solo
-            paused={settingsOpen || guideOpen}
+            paused={settingsOpen || guideOpen || confirmLeave}
             match={solo.match}
             self={solo.self}
             rollMs={ROLL_MS}
@@ -269,14 +298,11 @@ export default function App() {
         {settingsOpen && (
           <SettingsModal
             open
-            fmt={fmt}
             pace={pace}
-            dif={dif}
             playerColor={playerColor}
             theme={theme}
             soundOn={soundOn}
             hapticOn={hapticOn}
-            onChangeDif={setDif}
             onChangeColor={setPlayerColor}
             onChangeTheme={setTheme}
             onChangeSound={(on) => {
@@ -285,11 +311,33 @@ export default function App() {
             }}
             onChangeHaptic={setHaptic}
             onClose={() => setSettingsOpen(false)}
-            onNewGame={(newFmt, newPace) => solo.start(newFmt, newPace === 'Live', mods)}
+            onNewGame={(newPace) => solo.restart(newPace === 'Live')}
             onMainMenu={handleReturnToMenu}
           />
         )}
       </Suspense>
+
+      {confirmLeave && (
+        <div className="sheet" style={{ zIndex: 200 }} onClick={(e) => e.target === e.currentTarget && setConfirmLeave(false)}>
+          <div className="box" role="alertdialog" aria-label="Leave?">
+            <h2>{screen === 'mpLobby' ? 'Leave the room?' : 'Leave the game?'}</h2>
+            <button type="button" className="flip w-full" onClick={() => setConfirmLeave(false)}>
+              Stay
+            </button>
+            <button
+              type="button"
+              className="flip alt w-full"
+              onClick={() => {
+                setConfirmLeave(false);
+                if (inRoom) mp.leaveRoom();
+                else handleReturnToMenu();
+              }}
+            >
+              Leave
+            </button>
+          </div>
+        </div>
+      )}
 
       <div id="toast" className={toastMsg ? 'show' : ''} role="status" aria-live="polite">
         {toastMsg || ''}

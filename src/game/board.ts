@@ -99,6 +99,35 @@ export function isOwnHalf(team: Team, tileKey: string): boolean {
   return team === 'B' ? t.y >= 6 : t.y <= 6;
 }
 
+/**
+ * Dread (modifier): is a player of `team` standing on this tile barred from playing Energy? Only on the
+ * opponent's side, on red tiles, plus orange ones at depth 0. Green and lime are neutral.
+ */
+export function dreadBlocks(team: Team, tileKey: string, zoneIdx: number): boolean {
+  const t = TILES[tileKey];
+  if (!t || isOwnHalf(team, tileKey)) return false;
+  return t.col === 'red' || (zoneIdx === 0 && t.col === 'orange');
+}
+
+/** No tile ever holds more players than this. */
+export const MAX_PER_TILE = 2;
+
+/**
+ * Where a player sent back may land: an open corner, else a corner with room, else (both full) an empty
+ * tile next to either corner. `others` are the tiles everyone else is standing on.
+ */
+export function returnTiles(team: Team, others: string[]): string[] {
+  const count = (k: string) => others.filter((o) => o === k).length;
+  const corners = CORNERS[team];
+  const open = corners.filter((k) => count(k) === 0);
+  if (open.length) return open;
+  const room = corners.filter((k) => count(k) < MAX_PER_TILE);
+  if (room.length) return room;
+  return Object.keys(TILES).filter(
+    (k) => !TILES[k].goal && count(k) === 0 && corners.some((c) => hexDist(c, k) === 1)
+  );
+}
+
 export function getLegalMoves(
   w: string,
   range: number,
@@ -121,6 +150,7 @@ export function getLegalMoves(
     if (!t || t.goal === own) return false;
     if (t.goal === enemy && trophies[w] < 3) return false;
     const os = occ(k).filter((p) => p !== w);
+    if (os.length >= MAX_PER_TILE) return false;
     for (const o of os) {
       if (players[o].team === team || busy[o] || players[o].connected === false) return false;
     }

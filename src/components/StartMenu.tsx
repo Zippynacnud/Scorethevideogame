@@ -1,18 +1,10 @@
 import React, { useState } from 'react';
-import { Moon, RotateCcw, Sun, Users, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
+import { Moon, RotateCcw, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
-import { activeModNames, type Modifiers } from '../game/modifiers';
-import { FORMAT_DESC, type Difficulty, type GameFormat, type Pace, type ThemeMode } from '../game/types';
-import { getInitialName, savePlayerName, type SavedMpSession } from '../lib/ui';
-import { ColorPicker } from './ColorPicker';
-import { ModifiersModal } from './ModifiersModal';
+import type { ThemeMode } from '../game/types';
+import { getInitialName, type SavedMpSession } from '../lib/ui';
 
 interface StartMenuProps {
-  fmt: GameFormat;
-  pace: Pace;
-  dif: Difficulty;
-  mods: Modifiers;
-  playerColor: string;
   theme: ThemeMode;
   soundOn: boolean;
   hapticOn: boolean;
@@ -20,15 +12,10 @@ interface StartMenuProps {
   mpConnecting?: boolean;
   mpError?: string | null;
   savedSession?: SavedMpSession | null;
-  onChangeFmt: (f: GameFormat) => void;
-  onChangePace: (p: Pace) => void;
-  onChangeDif: (d: Difficulty) => void;
-  onChangeMods: (m: Modifiers) => void;
-  onChangeColor: (c: string) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onToggleHaptic: () => void;
-  onPlay: () => void;
+  onPlaySolo: () => void;
   onHowToPlay: () => void;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (code: string, name: string) => void;
@@ -37,11 +24,6 @@ interface StartMenuProps {
 }
 
 export const StartMenu: React.FC<StartMenuProps> = ({
-  fmt,
-  pace,
-  dif,
-  mods,
-  playerColor,
   theme,
   soundOn,
   hapticOn,
@@ -49,28 +31,19 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   mpConnecting = false,
   mpError = null,
   savedSession = null,
-  onChangeFmt,
-  onChangePace,
-  onChangeDif,
-  onChangeMods,
-  onChangeColor,
   onToggleTheme,
   onToggleSound,
   onToggleHaptic,
-  onPlay,
+  onPlaySolo,
   onHowToPlay,
   onCreateRoom,
   onJoinRoom,
   onRejoinSession,
   onDismissSavedSession,
 }) => {
-  const [tab, setTab] = useState<'solo' | 'mp'>(initialRoomCode ? 'mp' : 'solo');
-  const [playerName, setPlayerName] = useState(getInitialName);
+  const [friends, setFriends] = useState(Boolean(initialRoomCode));
   const [roomCode, setRoomCode] = useState(initialRoomCode);
-  const [modsOpen, setModsOpen] = useState(false);
-  const modCount = activeModNames(mods).length;
-
-  const effectiveName = playerName.trim() || 'Player';
+  const effectiveName = () => getInitialName().trim() || 'Player';
 
   return (
     <div className="app-shell menu-shell justify-between py-4">
@@ -165,151 +138,33 @@ export const StartMenu: React.FC<StartMenuProps> = ({
               </div>
             )}
 
-            <div className="seg">
-              <button type="button" className={tab === 'solo' ? 'on' : ''} onClick={() => setTab('solo')}>
-                Solo / CPU
-              </button>
+          </div>
+        </div>
+
+        <div className="menu-actions mb-auto flex flex-col gap-2.5">
+          <button type="button" className="flip w-full menu-play-btn" style={{ minHeight: 54, fontSize: 20 }} onClick={onPlaySolo}>
+            Play solo
+          </button>
+          <button
+            type="button"
+            className="flip alt w-full"
+            style={{ minHeight: 50, fontSize: 18 }}
+            aria-expanded={friends}
+            onClick={() => setFriends(!friends)}
+          >
+            Play with friends
+          </button>
+          {friends && (
+            <div className="flex flex-col gap-2">
               <button
                 type="button"
-                className={`${tab === 'mp' ? 'on' : ''} flex items-center justify-center gap-1.5`}
-                onClick={() => setTab('mp')}
+                className="flip w-full menu-create-btn"
+                style={{ minHeight: 48, fontSize: 17 }}
+                disabled={mpConnecting}
+                onClick={() => onCreateRoom(effectiveName())}
               >
-                <Users size={15} />
-                <span>Room (2–4)</span>
+                {mpConnecting ? 'Connecting…' : 'Create Room'}
               </button>
-            </div>
-
-            <div>
-              <span className="sheet-label" style={{ marginTop: 2 }}>
-                Your color
-              </span>
-              <ColorPicker value={playerColor} onChange={onChangeColor} compact />
-            </div>
-          </div>
-
-          <div className="menu-card-body flex flex-col gap-3">
-            {tab === 'solo' ? (
-              <>
-                <div>
-                  <span className="sheet-label" style={{ marginTop: 2 }}>
-                    Game format
-                  </span>
-                  <div className="seg">
-                    {(['1v1', '1v2', '2v1', '2v2'] as const).map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={fmt === v ? 'on' : ''}
-                        onClick={() => onChangeFmt(v)}
-                      >
-                        {v}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="menu-fmt-desc m-0 mt-1.5 text-xs font-bold" style={{ color: 'var(--ink2)' }}>
-                    {FORMAT_DESC[fmt]}
-                  </p>
-                </div>
-
-                <div>
-                  <span className="sheet-label" style={{ marginTop: 2 }}>
-                    Pace
-                  </span>
-                  <div className="seg">
-                    {(['Live', 'Turns'] as const).map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={pace === v ? 'on' : ''}
-                        onClick={() => onChangePace(v)}
-                      >
-                        {v}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="sheet-label" style={{ marginTop: 2 }}>
-                    CPU level
-                  </span>
-                  <div className="seg">
-                    {(['easy', 'med', 'hard'] as const).map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={dif === v ? 'on' : ''}
-                        onClick={() => onChangeDif(v)}
-                      >
-                        {v === 'easy' ? 'Easy' : v === 'med' ? 'Med' : 'Hard'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="sheet-label" style={{ marginTop: 2 }}>
-                    Modifiers
-                  </span>
-                  <div className="seg">
-                    <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
-                      {modCount ? `${modCount} on · Edit` : 'Off · Edit'}
-                    </button>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div className="flex flex-col gap-2.5">
-                <div>
-                  <span className="sheet-label" style={{ marginTop: 2 }}>
-                    Your name
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={14}
-                    value={playerName}
-                    onChange={(e) => {
-                      setPlayerName(e.target.value);
-                      savePlayerName(e.target.value);
-                    }}
-                    placeholder="Player"
-                    className="w-full rounded-xl px-3 py-2 text-base font-extrabold outline-none"
-                    style={{
-                      background: 'var(--bg)',
-                      border: '2px solid var(--line)',
-                      color: 'var(--ink)',
-                    }}
-                  />
-                </div>
-
-                <div className="h-px my-0.5" style={{ background: 'var(--line)' }} />
-
-                <div className="flex flex-col gap-2">
-                  <span className="sheet-label" style={{ marginTop: 0 }}>
-                    Create or join a room
-                  </span>
-
-                  <div>
-                    <span className="sheet-label" style={{ marginTop: 0 }}>
-                      Room modifiers
-                    </span>
-                    <div className="seg">
-                      <button type="button" className={modCount ? 'on' : ''} onClick={() => setModsOpen(true)}>
-                        {modCount ? `${modCount} on · Edit` : 'Off · Edit'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="flip w-full menu-create-btn"
-                    style={{ minHeight: 48, fontSize: 17 }}
-                    disabled={mpConnecting}
-                    onClick={() => onCreateRoom(effectiveName)}
-                  >
-                    {mpConnecting ? 'Connecting…' : 'Create Room'}
-                  </button>
-
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -330,37 +185,17 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                       className="flip alt flex-1"
                       style={{ minHeight: 44, fontSize: 16, border: '2px solid var(--line)' }}
                       disabled={mpConnecting || roomCode.trim().length < 4}
-                      onClick={() => onJoinRoom(roomCode.trim(), effectiveName)}
+                      onClick={() => onJoinRoom(roomCode.trim(), effectiveName())}
                     >
                       Join Room
                     </button>
                   </div>
-                </div>
-
-                {mpError && (
-                  <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
-                    {mpError}
-                  </p>
-                )}
-
-                <p className="m-0 text-xs font-bold" style={{ color: 'var(--ink2)' }}>
-                  Up to 4 players · pick your team &amp; add CPUs inside the room.
+              {mpError && (
+                <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
+                  {mpError}
                 </p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="menu-actions mb-auto flex flex-col gap-2.5">
-          {tab === 'solo' && (
-            <button
-              type="button"
-              className="flip w-full menu-play-btn"
-              style={{ minHeight: 54, fontSize: 20 }}
-              onClick={onPlay}
-            >
-              Play Match
-            </button>
+              )}
+            </div>
           )}
           <button
             type="button"
@@ -373,7 +208,6 @@ export const StartMenu: React.FC<StartMenuProps> = ({
         </div>
       </main>
 
-      {modsOpen && <ModifiersModal mods={mods} onChange={onChangeMods} live={tab === 'solo' ? pace === 'Live' : true} onClose={() => setModsOpen(false)} />}
     </div>
   );
 };

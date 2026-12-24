@@ -5,7 +5,7 @@ import { MatchEngine, type MatchHost, type MatchPlayerInit } from '../src/game/m
 import type { Pace } from '../src/game/types.ts';
 
 /** Plays human seats through the same message protocol a real client uses. */
-function autopilot(engine: MatchEngine, ids: string[], opts: { runCards?: boolean; trades?: boolean } = {}) {
+function autopilot(engine: MatchEngine, ids: string[], opts: { runCards?: boolean } = {}) {
   const log: Record<string, number> = {};
   const bump = (k: string) => (log[k] = (log[k] || 0) + 1);
   let n = 0;
@@ -52,9 +52,6 @@ function autopilot(engine: MatchEngine, ids: string[], opts: { runCards?: boolea
         if (isIdle && opts.runCards && n % 5 === 0 && s.hand.some((c) => c.t === 'run')) {
           engine.handle(id, { type: 'game:playRunCard' });
           bump('runCard');
-        } else if (isIdle && opts.trades && n % 7 === 0) {
-          engine.handle(id, { type: 'game:tradeRequest' });
-          bump('tradeRequest');
         } else {
           engine.handle(id, { type: 'game:dockPick', promptId: d.promptId, value: btn.value });
           bump('dock:' + btn.value);
@@ -101,7 +98,7 @@ for (const pace of ['Live', 'Turns'] as Pace[]) {
     const connected = new Set<string>();
     const { engine, players, hum } = setup(2, 1, 1, connected); // 2v2: h0+cb0 vs h1+ct0 => trade possible
     engine.start({ players, pace, dif: 'med' });
-    const ap = autopilot(engine, hum, { runCards: true, trades: true });
+    const ap = autopilot(engine, hum, { runCards: true });
     const done = await until(() => engine.isOver, 30000);
     ap.stop();
     const log = ap.log;

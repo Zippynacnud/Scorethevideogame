@@ -9,7 +9,7 @@ import type {
   RoomLobbyState,
   ServerMessage,
 } from '../src/game/mpTypes.ts';
-import type { Difficulty, Pace, Team } from '../src/game/types.ts';
+import { MAX_PLAYERS, MAX_TEAM, type Difficulty, type Pace, type Team } from '../src/game/types.ts';
 import { parseClientMessage } from './validate.ts';
 
 /** How long a player who dropped mid-match keeps their seat before a CPU takes over. */
@@ -43,6 +43,7 @@ interface RoomSlot {
   ws: WebSocket | null;
   connected: boolean;
   color: string;
+  dif?: Difficulty;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -201,6 +202,7 @@ export class GameRoom {
       color: s.color,
       connected: s.connected,
       isHost: s.id === this.hostId,
+      dif: s.human ? undefined : s.dif || 'med',
     }));
     return {
       code: this.code,
@@ -301,11 +303,11 @@ export class GameRoom {
     if (this.started) return { ok: false, error: 'Match already in progress' };
 
     const humans = this.slots.filter((s) => s.human);
-    if (humans.length >= 4) {
-      return { ok: false, error: 'Room is full (4 players max)' };
+    if (humans.length >= MAX_PLAYERS) {
+      return { ok: false, error: `Room is full (${MAX_PLAYERS} players max)` };
     }
 
-    // Choose team with fewer players; if total slots == 4, replace a CPU slot
+    // Choose team with fewer players. From four seats up, a joining person takes over a CPU's seat if there is one.
     let targetTeam: Team = this.teamCount('B') <= this.teamCount('T') ? 'B' : 'T';
     if (this.slots.length >= 4) {
       const cpuIdx = this.slots.findIndex((s) => !s.human && s.team === targetTeam);
@@ -313,7 +315,7 @@ export class GameRoom {
       if (anyCpuIdx >= 0) {
         targetTeam = this.slots[anyCpuIdx].team;
         this.slots.splice(anyCpuIdx, 1);
-      } else {
+      } else if (this.slots.length >= MAX_PLAYERS) {
         return { ok: false, error: 'Room is full' };
       }
     }
@@ -403,6 +405,7 @@ export class GameRoom {
     // If match already started, convert departing human into CPU so game continues smoothly
     const slot = this.slots[idx];
     slot.human = false;
+    slot.dif = 'med';
     slot.connected = true;
     slot.ws = null;
     slot.name = 'CPU';
@@ -448,7 +451,7 @@ export class GameRoom {
         if (this.started) return;
         const target = msg.team;
         if (slot.team === target) return;
-        if (this.teamCount(target) < 2) {
+        if (this.teamCount(target) < MAX_TEAM) {
           slot.team = target;
         } else {
           // Swap with a CPU on target team if available
@@ -480,9 +483,25 @@ export class GameRoom {
         return;
       }
 
+      case 'lobby:setCpuLevel': {
+        if (this.started || playerId !== this.hostId) return;
+        const cpu = this.slots.find((s) => s.id === msg.cpuId && !s.human);
+        if (!cpu) return;
+        cpu.dif = msg.dif;
+        this.broadcastLobby();
+        return;
+      }
+
+      case 'lobby:setName': {
+        if (this.started) return;
+        slot.name = sanitizeName(msg.name);
+        this.broadcastLobby();
+        return;
+      }
+
       case 'lobby:addCpu': {
         if (this.started || playerId !== this.hostId) return;
-        if (this.slots.length >= 4 || this.teamCount(msg.team) >= 2) return;
+        if (this.slots.length >= MAX_PLAYERS || this.teamCount(msg.team) >= MAX_TEAM) return;
         this.createCpuSlot(msg.team);
         this.recomputeColors();
         this.broadcastLobby();
@@ -536,7 +555,9 @@ export class GameRoom {
       case 'game:tilePick':
       case 'game:cardPick':
       case 'game:playRunCard':
-      case 'game:tradeRequest':
+      case 'game:request':
+      case 'game:send':
+      case 'game:sendBack':
       case 'game:tradeRespond':
         if (this.started) this.engine.handle(playerId, msg);
         return;
@@ -547,7 +568,7 @@ export class GameRoom {
     this.started = true;
     this.broadcastLobby();
     this.engine.start({
-      players: this.slots.map((s) => ({ id: s.id, team: s.team, human: s.human, name: s.name, color: s.color })),
+      players: this.slots.map((s) => ({ id: s.id, team: s.team, human: s.human, name: s.name, color: s.color, dif: s.human ? undefined : s.dif || 'med' })),
       pace: this.pace,
       dif: this.dif,
       mods: this.mods,

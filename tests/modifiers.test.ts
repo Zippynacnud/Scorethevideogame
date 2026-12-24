@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { hexDist } from '../src/game/board.ts';
+import { dreadBlocks, hexDist } from '../src/game/board.ts';
 import {
   DEFAULT_MODIFIERS,
   activeModNames,
@@ -25,7 +25,7 @@ test('sanitizeModifiers turns junk into a valid config', () => {
   assert.equal(m.greed, true);
   assert.equal(m.portals, true);
   assert.equal(m.flop, true);
-  assert.equal(m.subs, true);
+  assert.equal(m.subs, false, 'Subs was replaced by card requests');
   assert.equal(sanitizeModifiers({ flopType: 9, subsEveryIdx: -1, subsSecsIdx: 1.5 }).flopType, 0, 'bad indices fall back');
   assert.equal(m.rspeedIdx, 0, 'out-of-range index falls back');
 });
@@ -449,5 +449,57 @@ test('Equalizer: the roll still takes its usual time and the prompt shows what i
   assert.ok(await wait(() => engine.privateState('h0').dock.kind !== 'coin' || !!engine.privateState('h0').tilePromptId, 3000));
   assert.ok(Date.now() - started >= 250, `the roll took ${Date.now() - started}ms; it should still take about 300ms`);
   assert.equal(e.eqNext['h0'], 'CARD', 'and the next flip is a Card');
+  engine.stop();
+});
+
+test('Dread blocks Energy only for intruders, to the chosen depth', () => {
+  // Team B's opponents are at the top (low y); team T's are at the bottom.
+  assert.equal(dreadBlocks('B', '3,2', 0), true, 'enemy red');
+  assert.equal(dreadBlocks('B', '3,4', 0), true, 'enemy orange');
+  assert.equal(dreadBlocks('B', '3,4', 1), false, 'red-only depth spares orange');
+  assert.equal(dreadBlocks('B', '3,10', 0), false, 'own red');
+  assert.equal(dreadBlocks('T', '3,10', 1), true);
+  assert.equal(dreadBlocks('T', '3,2', 0), false);
+  assert.equal(dreadBlocks('B', '3,6', 0), false, 'the center is neutral');
+  const m = toggleModifier(DEFAULT_MODIFIERS, 'dread');
+  assert.equal(m.dread, true);
+  assert.equal(sanitizeModifiers({ dread: true, dreadZoneIdx: 7 }).dreadZoneIdx, 0);
+});
+
+test('a CPU-only match still finishes with Dread on, and intruders never play Energy', async () => {
+  const host: MatchHost = {
+    isConnected: () => true,
+    stateChanged: () => {},
+    meta: () => ({ code: 'T', hostId: 'b0' }),
+    sound: () => {},
+    toast: () => {},
+    chipFlash: () => {},
+    confetti: () => {},
+  };
+  const engine = new MatchEngine(host, { timeScale: 0.002, rollMs: 1 });
+  engine.start({
+    players: [
+      { id: 'b0', team: 'B', human: false, name: 'CPU', color: '#38b6ff' },
+      { id: 't0', team: 'T', human: false, name: 'CPU', color: '#ff6fb1' },
+    ],
+    pace: 'Live',
+    dif: 'med',
+    mods: sanitizeModifiers({ dread: true }),
+  });
+  const e = engine as any;
+  const compare = e.challengeCompare.bind(e);
+  let intruderPicks = 0;
+  e.challengeCompare = (ctx: any, sel: any) => {
+    for (const p of ctx.both) {
+      if (!e.noEnergy(p)) continue;
+      intruderPicks++;
+      assert.equal(sel[p]?.e ?? null, null);
+    }
+    return compare(ctx, sel);
+  };
+  const t0 = Date.now();
+  while (!engine.isOver && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(engine.isOver);
+  assert.ok(intruderPicks > 0, 'at least one Challenge happened in enemy territory');
   engine.stop();
 });

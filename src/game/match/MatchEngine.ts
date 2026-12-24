@@ -1,4 +1,6 @@
-import { CORNERS, TILES, getLegalMoves } from '../board.ts';
+import { MAX_REQUESTS, type CardType } from '../types.ts';
+import { argmin } from './bots.ts';
+import { TILES, dreadBlocks, getLegalMoves, returnTiles } from '../board.ts';
 import { calcTotal, canPlayRole, firstOfType, mkDeck } from '../cards.ts';
 import { pickTeamColor } from '../colors.ts';
 import type {
@@ -93,6 +95,8 @@ export interface MatchPlayerInit {
   human: boolean;
   name: string;
   color: string;
+  /** A CPU's own level; the match level applies if unset. */
+  dif?: Difficulty;
 }
 
 export interface MatchConfig {
@@ -120,9 +124,14 @@ const OFFLINE_PROMPT_FALLBACK_MS = 2_000;
  * The one and only Score rules engine. It runs identically inside the multiplayer server
  * and inside the browser for single-player; each plugs in through a `MatchHost`.
  */
+const SEND_BACK_MS = 10000;
+const CPU_HELP_MS = 1200;
+
 export class MatchEngine {
   pace: Pace = 'Live';
   dif: Difficulty = 'med';
+  /** Each player's CPU level (used when a CPU, or a stand-in, chooses for them). */
+  private levels: Record<string, Difficulty> = {};
   paused = false;
   private active = false;
   private emitQueued = false;
@@ -174,10 +183,14 @@ export class MatchEngine {
 
   private dockByPlayer: Record<string, ServerDockView> = {};
   private legalMovesByPlayer: Record<string, string[]> = {};
+  private requests: Record<string, CardType[]> = {};
+  /** Keyed by who owes a card back. */
+  private swaps: Record<string, { toId: string; gotCardId: number }> = {};
   private tilePromptIdByPlayer: Record<string, string | undefined> = {};
   private pickModeByPlayer: Record<string, PlayerPrivateState['pickMode']> = {};
   private idleByPlayer: Record<string, boolean> = {};
-  private tradeReqByPlayer: Record<string, boolean> = {};
+  /** Requester -> the teammate they asked to trade with. */
+  private tradeReqByPlayer: Record<string, string> = {};
   private runCardPickByPlayer: Record<string, Card | undefined> = {};
 
   private pendingDock: Record<string, PendingDock | null> = {};
@@ -240,6 +253,7 @@ export class MatchEngine {
 
   /** A human's connection dropped: grey them out, stop idle actions, and resolve any active prompts quickly. */
   playerDisconnected(playerId: string) {
+    this.settleSwapsFor(playerId);
     if (this.idleByPlayer[playerId] && this.pendingDock[playerId]) {
       const pd = this.pendingDock[playerId]!;
       this.pendingDock[playerId] = null;
@@ -263,9 +277,11 @@ export class MatchEngine {
   convertToCpu(playerId: string) {
     const m = this.matchPlayers[playerId];
     if (!m) return;
+    this.settleSwapsFor(playerId);
     m.human = false;
     m.n = 'CPU';
     m.f = 'CPU';
+    this.levels[playerId] = 'med';
     this.clearPromptFallback(playerId);
     this.resolveDisconnectedAsBot(playerId);
     this.refreshTilePrompts();
@@ -331,6 +347,12 @@ export class MatchEngine {
       hand: this.hands[id] || [],
       legalMoves: this.over ? [] : this.legalMovesByPlayer[id] || [],
       tilePromptId: this.over ? undefined : this.tilePromptIdByPlayer[id],
+      team: {
+        requests: this.requests[id] || [],
+        mates: Object.fromEntries(this.teammates(id).map((m) => [m, this.wants(m)])),
+        owe: this.swaps[id] || null,
+        waitingOn: Object.keys(this.swaps).find((p) => this.swaps[p].toId === id) || null,
+      },
       dock:
         (this.over && this.finalDock[id]) || this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' },
       pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
@@ -345,6 +367,8 @@ export class MatchEngine {
    * `stateChanged()` per tick. State is read when it flushes, so nothing is ever stale.
    */
   private emit() {
+    // Anyone choosing a tile must see the board as it is now: others keep moving in Live pace.
+    this.refreshTilePrompts();
     if (!this.active || this.emitQueued) return;
     this.emitQueued = true;
     queueMicrotask(() => {
@@ -355,6 +379,11 @@ export class MatchEngine {
 
   /** Player input (game:* messages). Callers must already have validated the payload shape. */
   handle(playerId: string, msg: ClientMessage) {
+    const acts = msg.type === 'game:dockPick' || msg.type === 'game:tilePick' || msg.type === 'game:playRunCard';
+    if (acts && this.swapping(playerId)) {
+      this.host.toast(playerId, 'Finish the card swap first');
+      return;
+    }
     switch (msg.type) {
       case 'game:dockPick': {
         const p = this.pendingDock[playerId];
@@ -396,7 +425,7 @@ export class MatchEngine {
           const primary = picked.find((c) => canPlayRole(c, role));
           if (!primary) return;
           const rest = picked.filter((c) => c !== primary);
-          if (rest.length > 0 && (rest.length > 1 || rest[0].t !== 'en')) return;
+          if (rest.length > 0 && (rest.length > 1 || rest[0].t !== 'en' || this.noEnergy(playerId))) return;
         } else if (p.kind === 'tradeOffer') {
           // Empty selection cancels the trade offer cleanly; otherwise offer 1 card
           if (picked.length === 0) {
@@ -451,36 +480,29 @@ export class MatchEngine {
         return;
       }
 
-      case 'game:tradeRequest': {
+      case 'game:request': {
+        if (!this.active || this.over || !this.teammates(playerId).length) return;
+        this.requests[playerId] = [...new Set(msg.cardTypes)].slice(0, MAX_REQUESTS);
+        this.emit();
+        this.cpuHelp();
+        return;
+      }
+
+      case 'game:send': {
         if (!this.active || this.over) return;
-        if (this.subsActive()) {
-          this.host.toast(playerId, 'Trading happens during Subs');
-          return;
-        }
-        if (!this.idleByPlayer[playerId] || this.busy[playerId]) {
-          this.host.toast(playerId, 'Trade between moves');
-          return;
-        }
-        const mate = this.order.find(
-          (id) => id !== playerId && this.matchPlayers[id]?.team === this.matchPlayers[playerId]?.team
-        );
-        if (!mate) return;
-        if (this.matchPlayers[mate].human && !this.host.isConnected(mate)) {
-          this.host.toast(playerId, `${this.matchPlayers[mate].f} is offline`);
-          return;
-        }
-        if (this.matchPlayers[mate].human && (this.busy[mate] || (this.pace === 'Live' && !this.idleByPlayer[mate]))) {
-          this.host.toast(playerId, `${this.matchPlayers[mate].f} is busy`);
-          return;
-        }
-        this.tradeReqByPlayer[playerId] = true;
-        // Wake pending turn dock prompt if waiting
-        const pd = this.pendingDock[playerId];
-        if (pd) {
-          this.pendingDock[playerId] = null;
-          this.clearPromptFallback(playerId);
-          pd.resolve('lock');
-        }
+        const card = (this.hands[playerId] || []).find((c) => c.id === msg.cardId);
+        if (!card || !this.teammates(playerId).includes(msg.toId)) return;
+        if (!this.wants(msg.toId).includes(card.t)) return;
+        if (!this.giveCard(playerId, msg.toId, card)) this.host.toast(playerId, 'Not right now. Try again in a moment');
+        return;
+      }
+
+      case 'game:sendBack': {
+        const swap = this.swaps[playerId];
+        const card = (this.hands[playerId] || []).find((c) => c.id === msg.cardId);
+        if (!this.active || this.over || !swap || !card || card.id === swap.gotCardId) return;
+        if (this.busy[playerId] || this.pickModeByPlayer[playerId]) return;
+        this.payBack(playerId, card);
         return;
       }
 
@@ -580,7 +602,8 @@ export class MatchEngine {
             this.busy,
             this.dif,
             this.hands[playerId],
-            this.mods.portals
+            this.mods.portals,
+            (p, tile) => this.noEnergy(p, tile)
           )
         : null;
       t.resolve(pick);
@@ -593,7 +616,7 @@ export class MatchEngine {
         const hand = this.hands[playerId] || [];
         c.resolve(hand.length ? [hand[0]] : null);
       } else if (c.kind === 'challengePick' && c.role) {
-        const picked = aiPickCombo(this.hands[playerId] || [], c.role, this.dif);
+        const picked = aiPickCombo(this.challengeHand(playerId), c.role, this.levels[playerId]);
         c.resolve(picked ? (picked.e ? [picked.p, picked.e] : [picked.p]) : null);
       } else {
         c.resolve(null);
@@ -673,6 +696,17 @@ export class MatchEngine {
     };
   }
 
+  /** Dread: would player `p` be barred from Energy in a Challenge on `tile`? */
+  private noEnergy(p: string, tile: string = this.pos[p]): boolean {
+    return this.mods.dread && dreadBlocks(this.teamOf(p), tile, this.mods.dreadZoneIdx);
+  }
+
+  /** The cards `p` can actually put into a Challenge on `tile`. */
+  private challengeHand(p: string, tile?: string): Card[] {
+    const hand = this.hands[p] || [];
+    return this.noEnergy(p, tile) ? hand.filter((c) => c.t !== 'en') : hand;
+  }
+
   private teamOf(p: string): Team {
     return this.matchPlayers[p].team;
   }
@@ -693,7 +727,9 @@ export class MatchEngine {
 
   private drawUp(p: string) {
     let drew = false;
-    while ((this.hands[p] || []).length < 5) {
+    // A card still owed, or still to come back, doesn't count against the five-card hand.
+    const size = 5 + (this.swaps[p] ? 1 : 0) - (Object.values(this.swaps).some((s) => s.toId === p) ? 1 : 0);
+    while ((this.hands[p] || []).length < size) {
       const c = this.drawCard(p);
       if (!c) break;
       this.hands[p].push(c);
@@ -803,15 +839,20 @@ export class MatchEngine {
   ): Promise<{ p: Card; e: Card | null } | null> {
     return new Promise((resolve) => {
       const promptId = this.nextPromptId();
+      const noEnergy = this.noEnergy(playerId);
+      const need = role === 'atk' ? 'an Attack' : 'a Defense';
       this.dockByPlayer[playerId] = {
         kind: 'message',
         big: role === 'atk' ? 'Attack' : 'Defend',
-        sub: `Pick ${role === 'atk' ? 'an Attack' : 'a Defense'} or Midfielder card, plus an optional Energy`,
-        ...(this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
+        sub: noEnergy
+          ? `Dread: no Energy. Pick ${need} or Midfielder card`
+          : `Pick ${need} or Midfielder card, plus an optional Energy`,
+        // The Dread notice shows at once: it explains why Energy cards can't be picked.
+        ...(this.pace === 'Live' && !noEnergy ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : undefined),
         tone: role,
         ...(timer?.timerMs !== undefined ? { timerMs: timer.timerMs, timerKey: timer.timerKey || promptId } : undefined),
       };
-      this.pickModeByPlayer[playerId] = { promptId, kind: 'challengePick', role };
+      this.pickModeByPlayer[playerId] = { promptId, kind: 'challengePick', role, noEnergy };
       this.pendingCard[playerId] = {
         promptId,
         kind: 'challengePick',
@@ -820,7 +861,7 @@ export class MatchEngine {
           if (!cards || !cards.length) return resolve(null);
           const p = cards.find((c) => canPlayRole(c, role));
           if (!p) return resolve(null);
-          const e = cards.find((c) => c !== p && c.t === 'en') || null;
+          const e = noEnergy ? null : cards.find((c) => c !== p && c.t === 'en') || null;
           resolve({ p, e });
         },
         cancel: () => resolve(null),
@@ -902,6 +943,7 @@ export class MatchEngine {
   }
 
   private async spinCoin(w: string, g: number): Promise<CoinOutcome> {
+    await this.waitSwap(w, g);
     const out = this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
     const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
@@ -942,9 +984,8 @@ export class MatchEngine {
   }
 
   private sendCorner(p: string) {
-    const teamCorners = CORNERS[this.matchPlayers[p].team];
-    const open = teamCorners.filter((k) => !this.order.some((q) => q !== p && this.pos[q] === k));
-    this.pos[p] = pickRandom(open.length ? open : teamCorners);
+    const others = this.order.filter((q) => q !== p).map((q) => this.pos[q]);
+    this.pos[p] = pickRandom(returnTiles(this.matchPlayers[p].team, others));
   }
 
   private winGame(w: string) {
@@ -997,6 +1038,9 @@ export class MatchEngine {
 
   /** A Challenge: reactions (Yellow/Red) -> card picks -> reveal -> optional tie-break -> trophy. */
   private async runChallenge(att: string, def: string, g: number) {
+    // A Challenge calls off either player's swap: the sent card goes home before the Challenge starts.
+    this.cancelSwapsFor(att);
+    this.cancelSwapsFor(def);
     this.busy[att] = true;
     this.busy[def] = true;
     this.cancelPlayerPrompts(att);
@@ -1086,7 +1130,7 @@ export class MatchEngine {
           }
         }
       } else if (!this.matchPlayers[cur].human) {
-        act = botReact(cur, o, role, this.hands, this.trophies, this.matchPlayers, this.dif);
+        act = botReact(cur, o, role, { ...this.hands, [cur]: this.challengeHand(cur) }, this.trophies, this.matchPlayers, this.levels[cur]);
       } else {
         act = 'n';
       }
@@ -1187,7 +1231,7 @@ export class MatchEngine {
               });
             }
           } else {
-            const picked = aiPickCombo(this.hands[p], role[p], this.dif);
+            const picked = aiPickCombo(this.challengeHand(p), role[p], this.levels[p]);
             sel[p] = picked ? { p: picked.p, e: picked.e } : null;
           }
         })
@@ -1339,6 +1383,7 @@ export class MatchEngine {
   }
 
   private async moveFlow(w: string, range: number, isRun: boolean, g: number) {
+    await this.waitSwap(w, g);
     const human = this.matchPlayers[w].human;
     if (!human) {
       await this.sleep(420, g);
@@ -1377,7 +1422,8 @@ export class MatchEngine {
         this.busy,
         this.dif,
         this.hands[w],
-        this.mods.portals
+        this.mods.portals,
+        (p, tile) => this.noEnergy(p, tile)
       );
       const tg = this.order.find((q) => q !== w && this.pos[q] === to);
       if (tg) {
@@ -1386,6 +1432,8 @@ export class MatchEngine {
       if (this.busy[w] || this.over) return;
     }
 
+    // A CPU may have been sent a card while it was deciding.
+    await this.waitSwap(w, g);
     legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
     if (!to || !legal.includes(to)) return;
 
@@ -1453,7 +1501,7 @@ export class MatchEngine {
   private async botAct(w: string, g: number) {
     const thr = this.foeHasThreat(w);
     const rc = firstOfType(this.hands[w], 'run');
-    const pr = Math.min(1, (thr ? 0.8 : this.trophies[w] >= 3 ? 0.7 : 0.3) * DIFFICULTY_CFG[this.dif].run);
+    const pr = Math.min(1, (thr ? 0.8 : this.trophies[w] >= 3 ? 0.7 : 0.3) * DIFFICULTY_CFG[this.levels[w]].run);
     const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
 
     if (rc && Math.random() < pr && twoMoves.length) {
@@ -1473,10 +1521,129 @@ export class MatchEngine {
     else await this.cardFlow(w, g);
   }
 
-  private async tradeFlow(w: string, g: number) {
-    const mate = this.order.find((p) => p !== w && this.matchPlayers[p].team === this.matchPlayers[w].team);
-    if (!mate) return;
+  /** What `p` is asking for. A CPU asks for whichever Challenge role it can't currently play. */
+  private wants(p: string): CardType[] {
+    if (this.swaps[p]) return [];
+    if (this.matchPlayers[p].human) return this.requests[p] || [];
+    const has = (t: CardType) => (this.hands[p] || []).some((c) => c.t === t || c.t === 'mid');
+    return (['atk', 'def'] as CardType[]).filter((t) => !has(t));
+  }
 
+  /** May cards move between `a` and `b` this instant? */
+  private canSwap(a: string, b: string): boolean {
+    return [a, b].every(
+      (p) =>
+        !this.busy[p] &&
+        !this.drawing[p] &&
+        (!this.matchPlayers[p].human || this.host.isConnected(p)) &&
+        // No second swap for anyone who is already part way through one.
+        !this.swaps[p] &&
+        !Object.values(this.swaps).some((s) => s.toId === p)
+    );
+  }
+
+  private moveCard(from: string, to: string, card: Card) {
+    this.hands[from] = this.hands[from].filter((c) => c !== card);
+    this.hands[to] = [...this.hands[to], card];
+    this.emit();
+  }
+
+  private giveCard(from: string, to: string, card: Card): boolean {
+    if (!this.canSwap(from, to) || (this.matchPlayers[from].human && this.pickModeByPlayer[from])) return false;
+    const swap = { toId: from, gotCardId: card.id };
+    this.swaps[to] = swap;
+    delete this.requests[to];
+    this.moveCard(from, to, card);
+    this.host.toast(to, `${this.matchPlayers[from].n} sent you a card`);
+    const g = this.gid;
+    // CPUs pay straight back; a person has a while to choose before the game does it for them.
+    this.sleep(this.matchPlayers[to].human ? SEND_BACK_MS : CPU_HELP_MS, g)
+      .then(() => {
+        if (this.swaps[to] === swap) this.settleSwap(to);
+      })
+      .catch(() => {});
+    return true;
+  }
+
+  private payBack(p: string, card: Card) {
+    const swap = this.swaps[p];
+    delete this.swaps[p];
+    this.moveCard(p, swap.toId, card);
+  }
+
+  /** Pay a pending swap back with the owing player's lowest card. */
+  private settleSwap(p: string) {
+    const swap = this.swaps[p];
+    if (!swap) return;
+    const hand = this.hands[p] || [];
+    const spare = hand.filter((c) => c.id !== swap.gotCardId);
+    if (!spare.length) {
+      delete this.swaps[p];
+      return;
+    }
+    const threat = hand.some((c) => c.t === 'atk' || c.t === 'def' || c.t === 'mid');
+    this.payBack(p, argmin(spare, (c) => cardScore(threat, c)));
+  }
+
+  /** Settle every swap that `p` is either side of. */
+  private settleSwapsFor(p: string) {
+    for (const [id, swap] of Object.entries(this.swaps)) if (id === p || swap.toId === p) this.settleSwap(id);
+  }
+
+  /** Undo every swap that `p` is either side of. */
+  private cancelSwapsFor(p: string) {
+    for (const [owing, swap] of Object.entries(this.swaps)) {
+      if (owing !== p && swap.toId !== p) continue;
+      const card = (this.hands[owing] || []).find((c) => c.id === swap.gotCardId);
+      if (!card) {
+        this.settleSwap(owing);
+        continue;
+      }
+      delete this.swaps[owing];
+      this.moveCard(owing, swap.toId, card);
+      for (const id of [owing, swap.toId]) {
+        if (this.matchPlayers[id].human) this.host.toast(id, 'Challenge! The card swap is cancelled');
+      }
+    }
+  }
+
+  /** CPU teammates answer requests, without giving up their only Attack or only Defense. */
+  private cpuHelp() {
+    const g = this.gid;
+    this.sleep(CPU_HELP_MS, g)
+      .then(() => {
+        if (this.over) return;
+        for (const to of this.order) {
+          const need = this.wants(to);
+          if (!need.length || !this.matchPlayers[to].human) continue;
+          for (const from of this.teammates(to)) {
+            if (this.matchPlayers[from].human) continue;
+            const hand = this.hands[from] || [];
+            const spare = hand
+              .filter((c) => need.includes(c.t))
+              .filter((c) => (c.t !== 'atk' && c.t !== 'def') || hand.filter((x) => x.t === c.t || x.t === 'mid').length > 1);
+            if (spare.length && this.giveCard(from, to, argmin(spare, (c) => c.r))) break;
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  /** Part way through a swap: holding six cards, or four. No flipping or moving until it's done, and a Challenge cancels it. */
+  private swapping(p: string): boolean {
+    return Boolean(this.swaps[p]) || Object.values(this.swaps).some((s) => s.toId === p);
+  }
+
+  private async waitSwap(p: string, g: number) {
+    while (this.swapping(p) && !this.over) await this.sleep(100, g);
+  }
+
+  private teammates(p: string): string[] {
+    const team = this.matchPlayers[p]?.team;
+    return this.order.filter((q) => q !== p && this.matchPlayers[q].team === team);
+  }
+
+  private async tradeFlow(w: string, mate: string, g: number) {
     const offer = await this.pickTradeOfferPrompt(w);
     if (!offer || !offer.length || this.busy[w] || this.over) return;
 
@@ -1652,9 +1819,10 @@ export class MatchEngine {
           }
           return;
         }
-        if (this.tradeReqByPlayer[w]) {
-          this.tradeReqByPlayer[w] = false;
-          await this.tradeFlow(w, g);
+        const mate = this.tradeReqByPlayer[w];
+        if (mate) {
+          delete this.tradeReqByPlayer[w];
+          await this.tradeFlow(w, mate, g);
           continue;
         }
         if (action !== 'lock') break;
@@ -1727,7 +1895,8 @@ export class MatchEngine {
     const pairs: [string, string][] = [];
     for (const team of ['B', 'T'] as const) {
       const ids = this.order.filter((id) => this.matchPlayers[id]?.team === team);
-      if (ids.length >= 2 && (this.matchPlayers[ids[0]].human || this.matchPlayers[ids[1]].human)) {
+      // Teams of three get a three-way swap in a later step; until then they trade by hand.
+      if (ids.length === 2 && (this.matchPlayers[ids[0]].human || this.matchPlayers[ids[1]].human)) {
         pairs.push([ids[0], ids[1]]);
       }
     }
@@ -2090,9 +2259,10 @@ export class MatchEngine {
 
   /** What a human does after pressing a button on the idle prompt. True if they completed a normal turn. */
   private async humanAct(w: string, g: number, a: string): Promise<boolean> {
-    if (this.tradeReqByPlayer[w]) {
-      this.tradeReqByPlayer[w] = false;
-      await this.tradeFlow(w, g);
+    const mate = this.tradeReqByPlayer[w];
+    if (mate) {
+      delete this.tradeReqByPlayer[w];
+      await this.tradeFlow(w, mate, g);
       return false;
     }
     if (a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return false;
@@ -2162,6 +2332,8 @@ export class MatchEngine {
     this.idleByPlayer = {};
     this.tradeReqByPlayer = {};
     this.runCardPickByPlayer = {};
+    this.requests = {};
+    this.swaps = {};
     this.flopStreak = {};
     this.blockMs = {};
     this.blockLoops = new Set();
@@ -2192,14 +2364,15 @@ export class MatchEngine {
     const totalCpus = orderedSlots.filter((s) => !s.human).length;
     let cpuIdx = 0;
     this.matchPlayers = {};
+    this.levels = {};
     this.order = [];
     this.pos = {};
     this.hands = {};
     this.trophies = {};
 
     const startPositions: Record<Team, string[]> = {
-      B: teamB.length > 1 ? ['0,11', '6,11'] : ['3,10'],
-      T: teamT.length > 1 ? ['0,1', '6,1'] : ['3,2'],
+      B: teamB.length > 2 ? ['0,11', '6,11', '3,10'] : teamB.length > 1 ? ['0,11', '6,11'] : ['3,10'],
+      T: teamT.length > 2 ? ['0,1', '6,1', '3,2'] : teamT.length > 1 ? ['0,1', '6,1'] : ['3,2'],
     };
     const posIdx: Record<Team, number> = { B: 0, T: 0 };
 
@@ -2217,6 +2390,7 @@ export class MatchEngine {
         f: label,
         color: s.color,
       };
+      this.levels[s.id] = s.dif || cfg.dif;
       this.order.push(s.id);
       this.pos[s.id] = startPositions[s.team][posIdx[s.team]++];
       this.hands[s.id] = [];
