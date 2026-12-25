@@ -1,4 +1,3 @@
-import type { CardType } from './types.ts';
 import type { Modifiers } from './modifiers';
 import type { Card, CoinOutcome, Difficulty, DockView, Pace, PlayerMeta, Team } from './types';
 
@@ -54,17 +53,6 @@ export interface PlayerPrivateState {
   hand: Card[];
   legalMoves: string[];
   passTargets: { id: string; path: string[] }[];
-  /** Card requests within this player's team. Never includes anything about opponents. */
-  team: {
-    requests: CardType[];
-    /** False while the Trading modifier has card requests closed. */
-    open: boolean;
-    mates: Record<string, CardType[]>;
-    /** Set while a teammate's card is waiting to be paid back. */
-    owe: null | { toId: string; gotCardId: number };
-    /** The teammate who still has to send a card back to this player. */
-    waitingOn: string | null;
-  };
   tilePromptId?: string;
   dock: ServerDockView;
   pickMode: null | {
@@ -96,10 +84,7 @@ export type ClientMessage =
   | { type: 'game:dockPick'; promptId: string; value: string }
   | { type: 'game:tilePick'; promptId: string; tileKey: string }
   | { type: 'game:cardPick'; promptId: string; cardIds: number[] }
-  | { type: 'game:playRunCard'; cardId?: number }
-  | { type: 'game:request'; cardTypes: CardType[] }
-  | { type: 'game:send'; toId: string; cardId: number }
-  | { type: 'game:sendBack'; cardId: number };
+  | { type: 'game:playRunCard'; cardId?: number };
 
 export type MatchSound =
   | 'move'

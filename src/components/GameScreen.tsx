@@ -1,4 +1,3 @@
-import { CardIcon, TeamBar } from './TeamBar';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canPlayRole } from '../game/cards';
 import { rollFactor } from '../game/modifiers';
@@ -138,7 +137,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
   const myTeam = self.myTeam;
   const oppTeam: Team = myTeam === 'B' ? 'T' : 'B';
-  const teammateIds = match.order.filter((id) => id !== self.myId && match.players[id]?.team === myTeam);
   const isHost = self.myId === match.hostId;
 
   // Build DockView combining server state + local interactive pick buttons
@@ -231,16 +229,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     }
   }, [self.pickMode, self.hand, canTapRunCard, onSend]);
 
-  const [sendId, setSendId] = useState<number | null>(null);
-  // Lower the picked card once it can't be sent: the request went away, the card left the hand,
-  // a card prompt took over, or this player now owes or is owed a card.
-  const canStillSend =
-    !self.pickMode &&
-    !self.team.owe &&
-    !self.team.waitingOn &&
-    self.hand.some((c) => c.id === sendId && Object.values(self.team.mates).some((types) => types.includes(c.t)));
-  if (sendId !== null && !canStillSend) setSendId(null);
-
   const renderPlayerStrip = (team: Team, slotClass: string) => {
     const ids = match.order.filter((id) => match.players[id]?.team === team);
     return (
@@ -264,9 +252,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 {isOffline && !fl?.label && <em className="nm-off">Off</em>}
               </span>
               <TrophyRow count={trophyCount} />
-              {teammateIds.includes(id) && (self.team.mates[id]?.length ?? 0) > 0 && (
-                <em className="need">! {self.team.mates[id].map((t) => <CardIcon key={t} type={t} />)}</em>
-              )}
             </span>
           );
         })}
@@ -324,16 +309,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
         {renderPlayerStrip(myTeam, 'strip-me')}
 
-        {teammateIds.length > 0 && self.team.open && (
-          <TeamBar
-            team={self.team}
-            names={Object.fromEntries(teammateIds.map((id, i) => [id, `${match.players[id].n}`]))}
-            card={self.hand.find((c) => c.id === sendId) || null}
-            onSend={onSend}
-            onDone={() => setSendId(null)}
-          />
-        )}
-
         <DockPanel view={dockView} rollMs={rollMs} paused={paused} />
 
         <div
@@ -343,34 +318,17 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         >
           {self.hand.map((c) => {
             const runReady = canTapRunCard(c);
-            const asked = Object.values(self.team.mates).some((types) => types.includes(c.t));
-            const owing = Boolean(self.team.owe && !self.pickMode && self.team.owe.gotCardId !== c.id);
-            const pickable = canPickCard(c) || runReady || owing || (asked && !self.pickMode);
+            const pickable = canPickCard(c) || runReady;
             return (
               <PlayingCard
                 key={c.id}
                 card={c}
                 pickable={pickable}
                 runReady={runReady}
-                selected={c.id === sendId || selIds.includes(c.id)}
-                wanted={asked}
+                selected={selIds.includes(c.id)}
                 dimmed={Boolean(self.pickMode && !canPickCard(c))}
                 enterDelayMs={enterDelays.get(c.id)}
-                onClick={
-                  !pickable
-                    ? undefined
-                    : owing
-                      ? () => onSend({ type: 'game:sendBack', cardId: c.id })
-                      : asked && !self.pickMode
-                        ? // First tap picks it to send; a second tap on a Run card still plays it.
-                          (...a: Parameters<typeof handleCardClick>) => {
-                            if (sendId === c.id && runReady) {
-                              setSendId(null);
-                              handleCardClick(...a);
-                            } else setSendId(sendId === c.id ? null : c.id);
-                          }
-                        : handleCardClick
-                }
+                onClick={pickable ? handleCardClick : undefined}
               />
             );
           })}

@@ -1,4 +1,4 @@
-import { MAX_REQUESTS, type CardType } from '../types.ts';
+import type { CardType } from '../types.ts';
 import { argmin } from './bots.ts';
 import { boardTiles, dreadBlocks, getLegalMoves, returnTiles, startTiles, passPaths, hexDist, targetGoal } from '../board.ts';
 import { calcTotal, canPlayRole, firstOfType, mkDeck } from '../cards.ts';
@@ -19,8 +19,6 @@ import {
   pRun, rollFactor,
   sanitizeModifiers,
   type Modifiers,
-  BREAK_EVERY,
-  BREAK_SECS,
 } from '../modifiers.ts';
 import { coinFlip, pickRandom, shuffle } from '../random.ts';
 import type { Card, CoinOutcome, Difficulty, Pace, PlayerMeta, Role, Team } from '../types.ts';
@@ -120,9 +118,6 @@ const OFFLINE_PROMPT_FALLBACK_MS = 2_000;
  * The one and only Score rules engine. It runs identically inside the multiplayer server
  * and inside the browser for single-player; each plugs in through a `MatchHost`.
  */
-const SEND_BACK_MS = 10000;
-const CPU_HELP_MS = 1200;
-
 export class MatchEngine {
   pace: Pace = 'Live';
   dif: Difficulty = 'med';
@@ -166,8 +161,6 @@ export class MatchEngine {
 
   private dockByPlayer: Record<string, ServerDockView> = {};
   private legalMovesByPlayer: Record<string, string[]> = {};
-  private requests: Record<string, CardType[]> = {};
-  private flips = 0;
   /** Soccer: who has the ball, team scores, and seconds left before the next kickoff. */
   private holder: string | null = null;
   private score: Record<Team, number> = { B: 0, T: 0 };
@@ -176,11 +169,6 @@ export class MatchEngine {
   private kickTeam: Team | null = null;
   /** Soccer: where the ball lies while nobody holds it. */
   private ballAt = BALL_START;
-  private breakDue = false;
-  /** Seconds left in the current trading break; 0 when play is running. */
-  private breakLeft = 0;
-  /** Keyed by who owes a card back. */
-  private swaps: Record<string, { toId: string; gotCardId: number }> = {};
   private tilePromptIdByPlayer: Record<string, string | undefined> = {};
   private pickModeByPlayer: Record<string, PlayerPrivateState['pickMode']> = {};
   private idleByPlayer: Record<string, boolean> = {};
@@ -245,7 +233,6 @@ export class MatchEngine {
 
   /** A human's connection dropped: grey them out, stop idle actions, and resolve any active prompts quickly. */
   playerDisconnected(playerId: string) {
-    this.settleSwapsFor(playerId);
     if (this.idleByPlayer[playerId] && this.pendingDock[playerId]) {
       const pd = this.pendingDock[playerId]!;
       this.pendingDock[playerId] = null;
@@ -269,7 +256,6 @@ export class MatchEngine {
   convertToCpu(playerId: string) {
     const m = this.matchPlayers[playerId];
     if (!m) return;
-    this.settleSwapsFor(playerId);
     m.human = false;
     m.n = 'CPU';
     m.f = 'CPU';
@@ -333,7 +319,6 @@ export class MatchEngine {
     };
   }
 
-  /** Flip and the other dock buttons can't be used mid-swap, so say what to do instead of offering them. */
   /** What movement and CPUs treat as trophies: in Soccer only the ball carrier "has three". */
   private marks(): Record<string, number> {
     if (!this.mods.soccer) return this.trophies;
@@ -405,6 +390,17 @@ export class MatchEngine {
     }
     this.kickTeam = team === 'B' ? 'T' : 'B';
     this.kickLeft = 3;
+    // Cancel any open Run moves and idle prompts so nobody can move off kickoff before the countdown ends.
+    for (const p of this.order) {
+      if (this.pendingTile[p]) {
+        this.clearPromptFallback(p);
+        this.pendingTile[p]!.cancel();
+        this.pendingTile[p] = null;
+        this.legalMovesByPlayer[p] = [];
+        this.tilePromptIdByPlayer[p] = undefined;
+      }
+      this.interruptIdle(p);
+    }
     void (async () => {
       while (this.kickLeft > 0 && !this.over) {
         this.emit();
@@ -420,34 +416,21 @@ export class MatchEngine {
     if (!this.over && this.kickLeft) {
       return { kind: 'message', big: 'Goal!', sub: `Kickoff in ${this.kickLeft}`, tone: 'run' };
     }
-    if (!this.over && this.breakLeft) {
-      const sub = this.swaps[id] ? 'Tap a card to send back' : 'Trade cards with your team';
-      return { kind: 'message', big: `Break ${this.breakLeft}s`, sub, tone: 'card' };
-    }
-    const dock: ServerDockView = this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' };
-    if (this.over || dock.kind !== 'message' || !dock.buttons?.length || !this.swapping(id)) return dock;
-    const label = this.swaps[id] ? 'Send a card back first' : 'Waiting for card…';
-    return { ...dock, buttons: [{ value: 'swap-wait', label, alt: true, disabled: true }] };
+    return this.dockByPlayer[id] || { kind: 'message', big: 'Score', sub: '' };
   }
 
   privateState(id: string): PlayerPrivateState {
+    const blocked = this.over || this.kickLeft > 0;
     return {
       myId: id,
       myTeam: this.matchPlayers[id]?.team ?? 'B',
       hand: this.hands[id] || [],
-      legalMoves: this.over ? [] : this.legalMovesByPlayer[id] || [],
-      passTargets: this.canPassNow(id) ? this.passTargets(id) : [],
-      tilePromptId: this.over ? undefined : this.tilePromptIdByPlayer[id],
-      team: {
-        requests: this.requests[id] || [],
-        open: this.canTrade(),
-        mates: Object.fromEntries(this.teammates(id).map((m) => [m, this.wants(m)])),
-        owe: this.swaps[id] || null,
-        waitingOn: Object.keys(this.swaps).find((p) => this.swaps[p].toId === id) || null,
-      },
+      legalMoves: blocked ? [] : this.legalMovesByPlayer[id] || [],
+      passTargets: !blocked && this.canPassNow(id) ? this.passTargets(id) : [],
+      tilePromptId: blocked ? undefined : this.tilePromptIdByPlayer[id],
       dock: this.dockFor(id),
       pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
-      idle: this.over ? false : !!this.idleByPlayer[id],
+      idle: blocked ? false : !!this.idleByPlayer[id],
     };
   }
 
@@ -469,11 +452,7 @@ export class MatchEngine {
 
   /** Player input (game:* messages). Callers must already have validated the payload shape. */
   handle(playerId: string, msg: ClientMessage) {
-    const acts = msg.type === 'game:dockPick' || msg.type === 'game:tilePick' || msg.type === 'game:playRunCard';
-    if (acts && this.swapping(playerId)) {
-      this.host.toast(playerId, 'Finish the card swap first');
-      return;
-    }
+    if (this.kickLeft > 0 && msg.type !== 'game:cardPick') return;
     switch (msg.type) {
       case 'game:pass': {
         const p = this.pendingDock[playerId];
@@ -567,34 +546,6 @@ export class MatchEngine {
         pd.resolve('r');
         return;
       }
-
-      case 'game:request': {
-        if (!this.active || this.over || !this.canTrade() || !this.teammates(playerId).length) return;
-        this.requests[playerId] = [...new Set(msg.cardTypes)].slice(0, MAX_REQUESTS);
-        this.emit();
-        this.cpuHelp();
-        return;
-      }
-
-      case 'game:send': {
-        if (!this.active || this.over || !this.canTrade()) return;
-        const card = (this.hands[playerId] || []).find((c) => c.id === msg.cardId);
-        if (!card || !this.teammates(playerId).includes(msg.toId)) return;
-        if (!this.wants(msg.toId).includes(card.t)) return;
-        if (!this.giveCard(playerId, msg.toId, card)) this.host.toast(playerId, 'Not right now. Try again in a moment');
-        return;
-      }
-
-      case 'game:sendBack': {
-        const swap = this.swaps[playerId];
-        const card = (this.hands[playerId] || []).find((c) => c.id === msg.cardId);
-        if (!this.active || this.over || !swap || !card || card.id === swap.gotCardId) return;
-        if (this.busy[playerId] || this.pickModeByPlayer[playerId]) return;
-        this.payBack(playerId, card);
-        return;
-      }
-
-
     }
   }
 
@@ -652,7 +603,7 @@ export class MatchEngine {
             this.pos,
             this.marks(),
             this.busy,
-            this.dif,
+            this.levels[playerId] ?? this.dif,
             this.hands[playerId],
             this.mods.portals,
             (p, tile) => this.noEnergy(p, tile),
@@ -772,9 +723,7 @@ export class MatchEngine {
 
   private drawUp(p: string) {
     let drew = false;
-    // A card still owed, or still to come back, doesn't count against the five-card hand.
-    const size = 5 + (this.swaps[p] ? 1 : 0) - (Object.values(this.swaps).some((s) => s.toId === p) ? 1 : 0);
-    while ((this.hands[p] || []).length < size) {
+    while ((this.hands[p] || []).length < 5) {
       const c = this.drawCard(p);
       if (!c) break;
       this.hands[p].push(c);
@@ -946,13 +895,11 @@ export class MatchEngine {
 
   /** `pressed` is the button a person used; it only decides the outcome under Freedom. */
   private async spinCoin(w: string, g: number, pressed?: string): Promise<CoinOutcome> {
-    await this.waitSwap(w, g);
     const out: CoinOutcome = this.mods.freedom
       ? this.matchPlayers[w].human
         ? pressed === 'card' ? 'CARD' : 'RUN'
         : this.cpuPick(w)
       : this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
-    this.countFlip(g);
     const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ['#7ed957', '#ff3131', '#fddc5c', '#38b6ff'];
@@ -1047,9 +994,6 @@ export class MatchEngine {
 
   /** A Challenge: reactions (Yellow/Red) -> card picks -> reveal -> optional tie-break -> trophy. */
   private async runChallenge(att: string, def: string, g: number) {
-    // A Challenge calls off either player's swap: the sent card goes home before the Challenge starts.
-    this.cancelSwapsFor(att);
-    this.cancelSwapsFor(def);
     this.busy[att] = true;
     this.busy[def] = true;
     this.cancelPlayerPrompts(att);
@@ -1398,11 +1342,11 @@ export class MatchEngine {
   }
 
   private async moveFlow(w: string, range: number, isRun: boolean, g: number) {
-    await this.waitSwap(w, g);
+    if (this.kickLeft > 0 || this.busy[w] || this.over) return;
     const human = this.matchPlayers[w].human;
     if (!human) {
       await this.sleep(420, g);
-      if (this.busy[w] || this.over) return;
+      if (this.kickLeft > 0 || this.busy[w] || this.over) return;
     }
 
     let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
@@ -1425,7 +1369,7 @@ export class MatchEngine {
         this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: moveKey } : undefined
       );
       to = await this.pickTilePrompt(w, legal, range);
-      if (!to || this.busy[w] || this.over) return;
+      if (!to || this.kickLeft > 0 || this.busy[w] || this.over) return;
     } else {
       to = botChooseMove(
         w,
@@ -1435,7 +1379,7 @@ export class MatchEngine {
         this.pos,
         this.marks(),
         this.busy,
-        this.dif,
+        this.levels[w] ?? this.dif,
         this.hands[w],
         this.mods.portals,
         (p, tile) => this.noEnergy(p, tile),
@@ -1444,15 +1388,9 @@ export class MatchEngine {
       // A loose ball beats every other aim.
       if (this.mods.soccer && !this.holder) to = argmin(legal, (k) => hexDist(k, this.ballAt));
       else if (this.mods.soccer) to = this.blockTile(w, legal) ?? to;
-      const tg = this.order.find((q) => q !== w && this.pos[q] === to);
-      if (tg) {
-        while (this.drawing[tg] && !this.busy[w] && !this.busy[tg]) await this.sleep(100, g);
-      }
-      if (this.busy[w] || this.over) return;
+      if (this.kickLeft > 0 || this.busy[w] || this.over) return;
     }
 
-    // A CPU may have been sent a card while it was deciding.
-    await this.waitSwap(w, g);
     legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
     if (!to || !legal.includes(to)) return;
 
@@ -1478,6 +1416,21 @@ export class MatchEngine {
         this.host.isConnected(q)
     );
     if (defender) {
+      if (this.drawing[defender]) {
+        // Protect defender while mid-draw: wait until they finish discarding back down to 5 cards.
+        this.busy[w] = true;
+        if (human) {
+          this.setPlayerMsg(w, 'Waiting…', `${this.matchPlayers[defender].f} is discarding a card`, 'ch');
+        }
+        try {
+          while (this.drawing[defender] && !this.busy[defender] && !this.over && !this.kickLeft && this.pos[defender] === to) {
+            await this.sleep(60, g);
+          }
+        } finally {
+          this.busy[w] = false;
+        }
+        if (this.over || this.kickLeft > 0 || !this.host.isConnected(defender) || this.busy[defender] || this.pos[defender] !== to) return;
+      }
       await this.runChallenge(w, defender, g);
       return;
     }
@@ -1485,37 +1438,40 @@ export class MatchEngine {
   }
 
   private async cardFlow(w: string, g: number) {
-    // Greed: draw 2, then discard 2. Normally: draw 1, discard 1. Either way the hand ends back at 5.
-    const want = this.mods.greed ? 2 : 1;
-    let drawn = 0;
-    for (let i = 0; i < want; i++) {
-      const c = this.drawCard(w);
-      if (!c) break;
-      this.hands[w].push(c);
-      drawn++;
-    }
-    if (!drawn) return;
-    this.emit();
+    this.drawing[w] = true;
+    try {
+      // Greed: draw 2, then discard 2. Normally: draw 1, discard 1. Either way the hand ends back at 5.
+      const want = this.mods.greed ? 2 : 1;
+      let drawn = 0;
+      for (let i = 0; i < want; i++) {
+        const c = this.drawCard(w);
+        if (!c) break;
+        this.hands[w].push(c);
+        drawn++;
+      }
+      if (!drawn) return;
+      this.emit();
 
-    if (this.matchPlayers[w].human) {
-      this.drawing[w] = true;
-      for (let i = 0; i < drawn; i++) {
-        const sub =
-          drawn === 1
-            ? 'You drew a card · tap one to discard'
-            : `Greed: you drew ${drawn} · tap a card to discard (${i + 1} of ${drawn})`;
-        const picked = await this.pickDiscardPrompt(w, sub);
-        if (!picked || this.busy[w] || this.over) break;
-        this.useCard(w, picked, false);
+      if (this.matchPlayers[w].human) {
+        for (let i = 0; i < drawn; i++) {
+          const sub =
+            drawn === 1
+              ? 'You drew a card · tap one to discard'
+              : `Greed: you drew ${drawn} · tap a card to discard (${i + 1} of ${drawn})`;
+          const picked = await this.pickDiscardPrompt(w, sub);
+          if (!picked || this.busy[w] || this.over) break;
+          this.useCard(w, picked, true);
+        }
+      } else {
+        for (let i = 0; i < drawn; i++) {
+          const thr = this.foeHasThreat(w);
+          const worst = this.hands[w].reduce((a, b) => (cardScore(thr, b) < cardScore(thr, a) ? b : a));
+          this.useCard(w, worst);
+        }
+        await this.sleep(420, g);
       }
+    } finally {
       this.drawing[w] = false;
-    } else {
-      for (let i = 0; i < drawn; i++) {
-        const thr = this.foeHasThreat(w);
-        const worst = this.hands[w].reduce((a, b) => (cardScore(thr, b) < cardScore(thr, a) ? b : a));
-        this.useCard(w, worst);
-      }
-      await this.sleep(420, g);
     }
   }
 
@@ -1548,154 +1504,9 @@ export class MatchEngine {
     else await this.cardFlow(w, g);
   }
 
-  /** What `p` is asking for. A CPU asks for whichever Challenge role it can't currently play. */
-  private wants(p: string): CardType[] {
-    if (this.swaps[p] || !this.canTrade()) return [];
-    if (this.matchPlayers[p].human) return this.requests[p] || [];
-    const has = (t: CardType) => (this.hands[p] || []).some((c) => c.t === t || c.t === 'mid');
-    return (['atk', 'def'] as CardType[]).filter((t) => !has(t)).slice(0, MAX_REQUESTS);
-  }
-
-  /** May cards move between `a` and `b` this instant? */
-  private canSwap(a: string, b: string): boolean {
-    return [a, b].every(
-      (p) =>
-        !this.busy[p] &&
-        !this.drawing[p] &&
-        (!this.matchPlayers[p].human || this.host.isConnected(p)) &&
-        // No second swap for anyone who is already part way through one.
-        !this.swaps[p] &&
-        !Object.values(this.swaps).some((s) => s.toId === p)
-    );
-  }
-
-  private moveCard(from: string, to: string, card: Card) {
-    this.hands[from] = this.hands[from].filter((c) => c !== card);
-    this.hands[to] = [...this.hands[to], card];
-    this.emit();
-  }
-
-  private giveCard(from: string, to: string, card: Card): boolean {
-    if (!this.canSwap(from, to) || (this.matchPlayers[from].human && this.pickModeByPlayer[from])) return false;
-    const swap = { toId: from, gotCardId: card.id };
-    this.swaps[to] = swap;
-    delete this.requests[to];
-    this.moveCard(from, to, card);
-    this.host.toast(to, `${this.matchPlayers[from].n} sent you a card`);
-    const g = this.gid;
-    // CPUs pay straight back; a person has a while to choose before the game does it for them.
-    this.sleep(this.matchPlayers[to].human ? SEND_BACK_MS : CPU_HELP_MS, g)
-      .then(() => {
-        if (this.swaps[to] === swap) this.settleSwap(to);
-      })
-      .catch(() => {});
-    return true;
-  }
-
-  private payBack(p: string, card: Card) {
-    const swap = this.swaps[p];
-    delete this.swaps[p];
-    this.moveCard(p, swap.toId, card);
-  }
-
-  /** Pay a pending swap back with the owing player's lowest card. */
-  private settleSwap(p: string) {
-    const swap = this.swaps[p];
-    if (!swap) return;
-    const hand = this.hands[p] || [];
-    const spare = hand.filter((c) => c.id !== swap.gotCardId);
-    if (!spare.length) {
-      delete this.swaps[p];
-      return;
-    }
-    const threat = hand.some((c) => c.t === 'atk' || c.t === 'def' || c.t === 'mid');
-    this.payBack(p, argmin(spare, (c) => cardScore(threat, c)));
-  }
-
-  /** Settle every swap that `p` is either side of. */
-  private settleSwapsFor(p: string) {
-    for (const [id, swap] of Object.entries(this.swaps)) if (id === p || swap.toId === p) this.settleSwap(id);
-  }
-
-  /** Undo every swap that `p` is either side of. */
-  private cancelSwapsFor(p: string) {
-    for (const [owing, swap] of Object.entries(this.swaps)) {
-      if (owing !== p && swap.toId !== p) continue;
-      const card = (this.hands[owing] || []).find((c) => c.id === swap.gotCardId);
-      if (!card) {
-        this.settleSwap(owing);
-        continue;
-      }
-      delete this.swaps[owing];
-      this.moveCard(owing, swap.toId, card);
-      for (const id of [owing, swap.toId]) {
-        if (this.matchPlayers[id].human) this.host.toast(id, 'Challenge! The card swap is cancelled');
-      }
-    }
-  }
-
-  /** CPU teammates answer requests, without giving up their only Attack or only Defense. */
-  private cpuHelp() {
-    const g = this.gid;
-    this.sleep(CPU_HELP_MS, g)
-      .then(() => {
-        if (this.over) return;
-        for (const to of this.order) {
-          const need = this.wants(to);
-          if (!need.length || !this.matchPlayers[to].human) continue;
-          for (const from of this.teammates(to)) {
-            if (this.matchPlayers[from].human) continue;
-            const hand = this.hands[from] || [];
-            const spare = hand
-              .filter((c) => need.includes(c.t))
-              .filter((c) => (c.t !== 'atk' && c.t !== 'def') || hand.filter((x) => x.t === c.t || x.t === 'mid').length > 1);
-            if (spare.length && this.giveCard(from, to, argmin(spare, (c) => c.r))) break;
-          }
-        }
-      })
-      .catch(() => {});
-  }
-
-  /** Part way through a swap: holding six cards, or four. No flipping or moving until it's done, and a Challenge cancels it. */
-  private canTrade(): boolean {
-    return this.mods.tradingIdx === 0 || (this.mods.tradingIdx === 1 && this.breakLeft > 0);
-  }
-
-  /** Count a flip; every BREAK_EVERY of them a break opens once nobody is mid-action. */
-  private countFlip(g: number) {
-    if (this.mods.tradingIdx !== 1 || this.breakDue || ++this.flips % BREAK_EVERY) return;
-    if (!this.order.some((p) => this.teammates(p).length)) return;
-    this.breakDue = true;
-    void this.runBreak(g).catch(() => {});
-  }
-
-  private async runBreak(g: number) {
-    while (this.order.some((p) => this.inAction[p] || this.busy[p] || this.drawing[p])) await this.sleep(50, g);
-    if (this.over) return;
-    this.breakDue = false;
-    this.breakLeft = BREAK_SECS;
-    this.cpuHelp();
-    while (this.breakLeft > 0 && !this.over) {
-      this.emit();
-      await this.sleep(1000, g);
-      this.breakLeft--;
-    }
-    for (const p of Object.keys(this.swaps)) this.settleSwap(p);
-    this.requests = {};
-    this.emit();
-  }
-
-  /** Hold a turn that would start while a break is due or running. */
-  private async waitBreak(g: number) {
-    while ((this.breakDue || this.breakLeft || this.kickLeft) && !this.over) await this.sleep(100, g);
-  }
-
-  private swapping(p: string): boolean {
-    return Boolean(this.swaps[p]) || Object.values(this.swaps).some((s) => s.toId === p);
-  }
-
-  private async waitSwap(p: string, g: number) {
-    while (this.swapping(p) && !this.over) await this.sleep(100, g);
+  /** Hold a turn that would start while a soccer kickoff countdown is running. */
+  private async waitKickoff(g: number) {
+    while (this.kickLeft > 0 && !this.over) await this.sleep(100, g);
   }
 
   private teammates(p: string): string[] {
@@ -1771,7 +1582,7 @@ export class MatchEngine {
         if (action !== 'lock') break;
       }
 
-      await this.waitBreak(g);
+      await this.waitKickoff(g);
       if (action.startsWith('pass:')) return this.pass(w, action.slice(5));
       if (action === 'r' && this.takeRunCard(w)) {
         await this.moveFlow(w, 2, true, g);
@@ -1913,12 +1724,15 @@ export class MatchEngine {
       await this.waitUnblocked(w, g);
       return;
     }
+    if (this.kickLeft > 0) {
+      await this.waitKickoff(g);
+      return;
+    }
     const opts = this.flipButtons();
     this.idleByPlayer[w] = true;
     const a = await this.askDockPrompt(w, this.equalizerHint(w), undefined, '', opts);
     this.idleByPlayer[w] = false;
-    if (a === 'offline') return;
-    await this.waitBreak(g);
+    if (a === 'offline' || this.kickLeft > 0) return;
     this.inAction[w] = true;
     try {
       await this.humanAct(w, g, a);
@@ -1954,7 +1768,7 @@ export class MatchEngine {
       (1350 + Math.random() * 1550) *
         (this.order.length > 2 ? 1.2 : 1) *
         (thr ? 0.6 : 1) *
-        DIFFICULTY_CFG[this.dif].spd,
+        DIFFICULTY_CFG[this.levels[w] ?? this.dif].spd,
       g
     );
     if (this.over || g !== this.gid) return;
@@ -1967,7 +1781,7 @@ export class MatchEngine {
       await this.waitUnblocked(w, g);
       return;
     }
-    await this.waitBreak(g);
+    await this.waitKickoff(g);
     this.inAction[w] = true;
     try {
       await this.botAct(w, g);
@@ -1996,16 +1810,11 @@ export class MatchEngine {
     this.pickModeByPlayer = {};
     this.idleByPlayer = {};
     this.runCardPickByPlayer = {};
-    this.requests = {};
-    this.flips = 0;
     this.holder = null;
     this.ballAt = BALL_START;
     this.kickTeam = null;
     this.score = { B: 0, T: 0 };
     this.kickLeft = 0;
-    this.breakDue = false;
-    this.breakLeft = 0;
-    this.swaps = {};
     this.flopStreak = {};
     this.blockMs = {};
     this.blockLoops = new Set();

@@ -10,8 +10,6 @@ interface PlayingCardProps {
   pickable?: boolean;
   runReady?: boolean;
   selected?: boolean;
-  /** A teammate has asked for this card's type. */
-  wanted?: boolean;
   dimmed?: boolean;
   pop?: boolean;
   /** Set only on the render where the card first appears; the entrance animation then plays once. */
@@ -41,7 +39,6 @@ const PlayingCardImpl: React.FC<PlayingCardProps> = ({
   pickable = false,
   runReady = false,
   selected = false,
-  wanted = false,
   dimmed = false,
   pop = false,
   enterDelayMs,
@@ -62,7 +59,6 @@ const PlayingCardImpl: React.FC<PlayingCardProps> = ({
     pickable ? 'pick' : '',
     runReady ? 'run-ready' : '',
     selected ? 'sel' : '',
-    wanted ? 'want' : '',
     dimmed ? 'dim' : '',
     pop ? 'pop' : '',
     enter !== undefined ? 'in' : '',

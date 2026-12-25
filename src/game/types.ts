@@ -52,12 +52,6 @@ export type DockView =
   | { kind: 'countdown'; count: number }
   | { kind: 'reveal'; title: string; oppName: string; oppCards: Card[]; oppTotal: number; myCards: Card[]; myTotal: number };
 
-/** How many card types a player can flag as needed at once. */
-export const MAX_REQUESTS = 1;
-export const CARD_TYPE_NAMES: Record<CardType, string> = {
-  atk: 'Attack', def: 'Defense', mid: 'Midfielder', en: 'Energy', run: 'Run', yel: 'Yellow', red: 'Red',
-};
-
 /** Online room limits. */
 export const MAX_TEAM = 3;
 export const MAX_PLAYERS = MAX_TEAM * 2;

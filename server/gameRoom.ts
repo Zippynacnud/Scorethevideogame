@@ -342,19 +342,24 @@ export class GameRoom {
     slot.ws = null;
 
     if (!this.started) {
-      // Grace period in lobby so page hiccups can reconnect; otherwise remove
+      // Hold the seat across lobby hiccups (e.g. host switching apps to share the invite link)
+      // so a joining guest never takes over as host prematurely.
+      if (slot.disconnectTimer) clearTimeout(slot.disconnectTimer);
       slot.disconnectTimer = setTimeout(() => {
+        slot.disconnectTimer = null;
+        if (slot.connected || !slot.human) return;
         this.removeHuman(playerId);
-      }, 15000);
+      }, this.reconnectGraceMs);
       this.broadcastLobby();
       this.scheduleEmptyCleanupIfNeeded();
       return;
     }
 
     // In active match: mark unavailable, resolve pending prompts quickly, and keep seat open for rejoin
+    const graceSecs = Math.max(1, Math.round(this.reconnectGraceMs / 1000));
     for (const s of this.slots) {
       if (s.human && s.connected && s.id !== playerId) {
-        this.sendToPlayer(s.id, { type: 'game:toast', message: `${slot.name} disconnected` });
+        this.sendToPlayer(s.id, { type: 'game:toast', message: `${slot.name} disconnected · CPU in ${graceSecs}s` });
       }
     }
     this.engine.playerDisconnected(playerId);
@@ -406,6 +411,7 @@ export class GameRoom {
     const slot = this.slots[idx];
     slot.human = false;
     slot.dif = 'med';
+    slot.token = '';
     slot.connected = true;
     slot.ws = null;
     slot.name = 'CPU';
@@ -556,9 +562,6 @@ export class GameRoom {
       case 'game:tilePick':
       case 'game:cardPick':
       case 'game:playRunCard':
-      case 'game:request':
-      case 'game:send':
-      case 'game:sendBack':
         if (this.started) this.engine.handle(playerId, msg);
         return;
     }

@@ -3,15 +3,15 @@
  * engine, the server (validation) and the client (menu), so the rules live in one place.
  */
 
-export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'rspeed' | 'portals' | 'equalizer' | 'dread' | 'bigboard' | 'freedom' | 'trading';
+export type ModKey = 'blitz' | 'scout' | 'burst' | 'greed' | 'flop' | 'rspeed' | 'portals' | 'equalizer' | 'dread' | 'bigboard' | 'freedom';
 
 /** Dread depth: which of the opponent's tiles block Energy. */
 export const DREAD_ZONES = ['red and orange', 'red'] as const;
 
 /** The speed-style modifiers cycle through these (index 0 = normal = off). */
-export const SPEED_LABELS = ['Normal', 'Fast', 'Faster', 'Slower', 'Slow'] as const;
-/** Coin roll length relative to normal. Same ratios as the companion app (800, 400, 600, 1100, 1500 ms). */
-export const ROLL_FACTORS = [1, 0.5, 0.75, 1.375, 1.875] as const;
+export const SPEED_LABELS = ['Normal', 'Fast', 'Slow'] as const;
+/** Coin roll length relative to normal. Same ratios as the companion app (800, 400, 1500 ms). */
+export const ROLL_FACTORS = [1, 0.5, 1.875] as const;
 export const FLOP_TYPES = ['cards', 'runs', 'cards or runs'] as const;
 export const FLOP_SECS = [2, 3, 5, 8, 12] as const;
 export const FLOP_STREAK = 5;
@@ -36,8 +36,6 @@ export interface Modifiers {
   dreadZoneIdx: number;
   /** Index into SPEED_LABELS / ROLL_FACTORS. 0 = off. */
   rspeedIdx: number;
-  /** Index into TRADING_LABELS: whenever, only at breaks, or never. */
-  tradingIdx: number;
   /** Soccer mode (picked on the setup screen, not a modifier card). */
   soccer: boolean;
   /** Index into FLOP_TYPES. */
@@ -59,7 +57,6 @@ export const DEFAULT_MODIFIERS: Modifiers = {
   freedom: false,
   dreadZoneIdx: 0,
   rspeedIdx: 0,
-  tradingIdx: 0,
   soccer: false,
   flopType: 0,
   flopSecsIdx: 2,
@@ -69,11 +66,7 @@ export const DEFAULT_MODIFIERS: Modifiers = {
 export const LIVE_ONLY: ReadonlySet<ModKey> = new Set<ModKey>(['flop']);
 
 /** Modifiers whose rules are built. The menu shows the rest as "Coming soon" and the server forces them off. */
-export const BREAK_EVERY = 30;
-export const BREAK_SECS = 30;
-export const TRADING_LABELS = ['Whenever', `Every ${BREAK_EVERY} flips`, 'Off'] as const;
-
-export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'rspeed', 'portals', 'equalizer', 'dread', 'bigboard', 'freedom', 'trading']);
+export const IMPLEMENTED: ReadonlySet<ModKey> = new Set<ModKey>(['blitz', 'scout', 'burst', 'greed', 'flop', 'rspeed', 'portals', 'equalizer', 'dread', 'bigboard', 'freedom']);
 
 export interface ModDef {
   key: ModKey;
@@ -90,7 +83,6 @@ export const MOD_DEFS: readonly ModDef[] = [
   { key: 'flop', name: 'Flop', desc: 'Every 5 {type} in a row, block opponents for {secs} seconds' },
   { key: 'equalizer', name: 'Equalizer', desc: 'Flips alternate Run, Card, Run, Card. No luck' },
   { key: 'freedom', name: 'Freedom', desc: 'Choose Run or Card on every flip' },
-  { key: 'trading', name: 'Trading', desc: 'When teammates can trade cards. Breaks last 30 seconds' },
   { key: 'rspeed', name: 'Roll speed', desc: 'Adjust roll speed' },
   { key: 'portals', name: 'Portals', desc: 'From a side edge, jump to the same row on the opposite edge' },
   { key: 'dread', name: 'Dread', desc: 'No Energy for you on enemy {zone} tiles' },
@@ -120,7 +112,6 @@ export function sanitizeModifiers(raw: unknown): Modifiers {
     rspeedIdx: IMPLEMENTED.has('rspeed') ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
     flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
     soccer: r.soccer === true,
-    tradingIdx: int(r.tradingIdx, TRADING_LABELS.length, 0),
     flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),
   };
   if (m.blitz && m.scout) m.scout = false; // opposite ends of the same dial
@@ -137,7 +128,6 @@ export function sanitizeModifiers(raw: unknown): Modifiers {
 
 export function isModOn(m: Modifiers, k: ModKey): boolean {
   if (k === 'rspeed') return m.rspeedIdx !== 0;
-  if (k === 'trading') return m.tradingIdx !== 0;
   return m[k];
 }
 
@@ -162,8 +152,7 @@ export function rollFactor(m: Modifiers | undefined): number {
 /** Tapping a modifier card: speed-style ones cycle, the rest toggle. Blitz and Scout switch each other off. */
 export function toggleModifier(m: Modifiers, k: ModKey): Modifiers {
   const next = { ...m };
-  if (k === 'trading') next.tradingIdx = (m.tradingIdx + 1) % TRADING_LABELS.length;
-  else if (k === 'rspeed') next.rspeedIdx = (m.rspeedIdx + 1) % SPEED_LABELS.length;
+  if (k === 'rspeed') next.rspeedIdx = (m.rspeedIdx + 1) % SPEED_LABELS.length;
   else next[k] = !m[k];
   if (k === 'blitz' && next.blitz) next.scout = false;
   if (k === 'scout' && next.scout) next.blitz = false;

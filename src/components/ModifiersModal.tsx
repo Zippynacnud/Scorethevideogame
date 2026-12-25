@@ -23,13 +23,13 @@ import {
   LIVE_ONLY,
   MOD_DEFS,
   SPEED_LABELS,
-  TRADING_LABELS,
   isModOn,
   sanitizeModifiers,
   toggleModifier,
   type ModKey,
   type Modifiers,
 } from '../game/modifiers';
+import { fx } from '../game/sound';
 
 const ICONS: Record<ModKey, LucideIcon> = {
   blitz: Zap,
@@ -38,7 +38,6 @@ const ICONS: Record<ModKey, LucideIcon> = {
   greed: Copy,
   flop: Timer,
   rspeed: Gauge,
-  trading: Repeat,
   portals: Orbit,
   equalizer: Repeat,
   dread: Ghost,
@@ -103,7 +102,6 @@ function describe(
 function badge(key: ModKey, m: Modifiers, soon: boolean, turnsOnly: boolean): string {
   if (soon) return 'Coming soon';
   if (turnsOnly) return 'Live only';
-  if (key === 'trading') return TRADING_LABELS[m.tradingIdx];
   if (key === 'rspeed') return SPEED_LABELS[m.rspeedIdx];
   return isModOn(m, key) ? 'On' : 'Off';
 }
@@ -180,7 +178,16 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
             <span />
           )}
           <div className="mods-pager">
-            <button type="button" aria-label="Previous page" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            <button
+              type="button"
+              aria-label="Previous page"
+              data-no-tap-haptic="1"
+              disabled={page === 0}
+              onClick={() => {
+                fx.tap();
+                setPage(page - 1);
+              }}
+            >
               <ChevronLeft size={20} />
             </button>
             <span>
@@ -189,8 +196,12 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
             <button
               type="button"
               aria-label="Next page"
+              data-no-tap-haptic="1"
               disabled={page >= pages - 1}
-              onClick={() => setPage(page + 1)}
+              onClick={() => {
+                fx.tap();
+                setPage(page + 1);
+              }}
             >
               <ChevronRight size={20} />
             </button>

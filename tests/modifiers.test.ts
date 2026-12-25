@@ -39,15 +39,16 @@ test('Blitz and Scout never stay on together', () => {
   assert.ok(!m.scout && !m.blitz);
 });
 
-test('roll speed cycles through all five settings and back to normal', () => {
+test('roll speed cycles through normal, fast, and slow and back to normal', () => {
   let m = DEFAULT_MODIFIERS;
   const seen: number[] = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     m = toggleModifier(m, 'rspeed');
     seen.push(m.rspeedIdx);
   }
-  assert.deepEqual(seen, [1, 2, 3, 4, 0]);
+  assert.deepEqual(seen, [1, 2, 0]);
   assert.equal(rollFactor(sanitizeModifiers({ rspeedIdx: 1 })), 0.5);
+  assert.equal(rollFactor(sanitizeModifiers({ rspeedIdx: 2 })), 1.875);
   assert.equal(rollFactor(undefined), 1);
   assert.deepEqual(activeModNames(sanitizeModifiers({ burst: true, rspeedIdx: 2 })), ['Burst', 'Roll speed']);
 });

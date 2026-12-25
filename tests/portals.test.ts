@@ -215,7 +215,7 @@ test('a player sent back takes an open corner, then a corner with room, then a t
   assert.ok(!returnTiles('B', [...full, beside[0]]).includes(beside[0]), 'only empty tiles');
 });
 
-test('a three-player team starts on both corners and in front of goal, and can pick a trade partner', async () => {
+test('a three-player team starts on both corners and in front of goal', async () => {
   const engine = new MatchEngine(
     { isConnected: () => true, stateChanged: () => {}, meta: () => ({ code: 'T', hostId: 'b1' }), sound: () => {}, toast: () => {}, chipFlash: () => {}, confetti: () => {} },
     { timeScale: 0.002, rollMs: 1 }

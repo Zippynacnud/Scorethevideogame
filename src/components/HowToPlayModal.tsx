@@ -94,7 +94,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
 
           <section>
             <div className="sheet-label" style={{ marginTop: 0 }}>
-              4. Special Cards &amp; Teammates
+              4. Special Cards
             </div>
             <div className="guide-special-stack">
               <div className="flex items-start gap-3">
@@ -115,11 +115,6 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
                 </p>
               </div>
             </div>
-            <div className="guide-subhead">Optional · Team Modes</div>
-            <p className="guide-copy m-0 leading-snug">
-              Teammates share cards by request. Flag one card type you need; a teammate can send you one,
-              and you send any other card back.
-            </p>
           </section>
         </div>
 
