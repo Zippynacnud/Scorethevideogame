@@ -1,4 +1,4 @@
-import { hexDist, isOwnHalf, portalDist } from '../board.ts';
+import { hexDist, isOwnHalf, portalDist, targetGoal } from '../board.ts';
 import { combos, firstOfType } from '../cards.ts';
 import { pickRandom } from '../random.ts';
 import type { Card, Difficulty, PlayerMeta, Role } from '../types.ts';
@@ -99,13 +99,14 @@ export function botChooseMove(
   hand?: Card[],
   portals = false,
   /** Dread: is this player barred from Energy on this tile? */
-  noEnergy: (p: string, tile: string) => boolean = () => false
+  noEnergy: (p: string, tile: string) => boolean = () => false,
+  big = false
 ): string {
   const d = DIFFICULTY_CFG[dif];
-  const dist = portals ? portalDist : hexDist;
+  const dist = portals ? (a: string, b: string) => portalDist(a, b, big) : hexDist;
   const T = players[w].team;
-  const eg = T === 'B' ? '3,0' : '3,12';
-  const og = T === 'B' ? '3,12' : '3,0';
+  const eg = targetGoal(T, big);
+  const og = targetGoal(T === 'B' ? 'T' : 'B', big);
 
   const occ = (k: string) => order.filter((p) => pos[p] === k);
   const foes = order.filter((q) => players[q].team !== T);

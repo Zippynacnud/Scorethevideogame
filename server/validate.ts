@@ -66,6 +66,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       const mods = m.mods && typeof m.mods === 'object' ? sanitizeModifiers(m.mods) : undefined;
       return { type: m.type, pace, dif, mods };
     }
+    case 'game:pass':
+      return typeof m.toId === 'string' && m.toId.length < 64 ? { type: 'game:pass', toId: m.toId } : null;
     case 'game:dockPick':
       return isStr(m.promptId) && isStr(m.value) ? { type: m.type, promptId: m.promptId, value: m.value } : null;
     case 'game:tilePick':
@@ -87,15 +89,6 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'game:playRunCard':
       if (m.cardId !== undefined && !Number.isInteger(m.cardId)) return null;
       return { type: m.type, ...(m.cardId !== undefined ? { cardId: m.cardId as number } : undefined) };
-    case 'game:subsOffer':
-    case 'game:subsWant':
-      return isCardIds(m.cardIds) ? { type: m.type, cardIds: m.cardIds } : null;
-    case 'game:subsReady':
-      return typeof m.ready === 'boolean' ? { type: m.type, ready: m.ready } : null;
-    case 'game:tradeRespond':
-      return isStr(m.promptId) && typeof m.accept === 'boolean' && isCardIds(m.cardIds)
-        ? { type: m.type, promptId: m.promptId, accept: m.accept, cardIds: m.cardIds }
-        : null;
     default:
       return null;
   }

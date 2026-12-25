@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DX, DY, PORTAL_TILES, R, TILE_COLORS, TILES, hexPoints, portalTwin, tileCenter } from '../game/board';
+import { DX, DY, R, TILE_COLORS, boardTiles, hexPoints, portalTiles, portalTwin, tileCenter } from '../game/board';
 import { fx } from '../game/sound';
 import type { PlayerMeta, Team } from '../game/types';
 
@@ -12,14 +12,23 @@ interface HexBoardProps {
   myTeam?: Team;
   /** Portals modifier: mark the linked edge tiles, and make a hop vanish-and-appear instead of sliding. */
   portals?: boolean;
+  /** Big Board modifier: the 69-tile board. */
+  big?: boolean;
   onTileClick: (tileKey: string) => void;
+  /** Soccer: the ball's tile, and the teammates it can be passed to. */
+  ball?: string;
+  passTargets?: { id: string; path: string[] }[];
+  onPass?: (toId: string) => void;
 }
 
 /** Tiles and tokens are drawn offset by this much from a tile's stored centre; anything centred on a tile must match. */
 const TILE_DX = 3;
 const TILE_DY = 2;
-const VIEW_W = 6 * DX + 2 * R + 6;
-const VIEW_H = 12 * DY + 2 * R + 4;
+/** The big board reaches one column and two half-rows further on every side. */
+const VIEW_BOX = {
+  normal: `0 0 ${6 * DX + 2 * R + 6} ${12 * DY + 2 * R + 4}`,
+  big: `${-DX} ${-2 * DY} ${8 * DX + 2 * R + 6} ${16 * DY + 2 * R + 4}`,
+};
 
 function orientTileKey(k: string, mirror: boolean): string {
   if (!mirror) return k;
@@ -37,7 +46,8 @@ interface TileGeometry {
 }
 
 /** Tile outlines never change; only the mirroring (which side you play from) does. Build each once. */
-const GEOMETRY: Record<'normal' | 'mirror', { tiles: TileGeometry[]; byKey: Map<string, TileGeometry> }> = (() => {
+const buildGeometry = (big: boolean) => {
+  const TILES = boardTiles(big);
   const build = (mirror: boolean) => {
     const tiles = Object.entries(TILES).map(([key, t]): TileGeometry => {
       const disp = TILES[orientTileKey(key, mirror)] || t;
@@ -53,7 +63,8 @@ const GEOMETRY: Record<'normal' | 'mirror', { tiles: TileGeometry[]; byKey: Map<
     return { tiles, byKey: new Map(tiles.map((g) => [g.key, g])) };
   };
   return { normal: build(false), mirror: build(true) };
-})();
+};
+const GEOMETRY = { normal: buildGeometry(false), big: buildGeometry(true) };
 
 /** Short mark drawn on a token so players differ by more than color: a trailing number ("CPU 2" -> 2) or an initial. */
 function tokenMark(name: string): string {
@@ -77,9 +88,13 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
   legalMoves,
   myTeam = 'B',
   portals = false,
+  big = false,
   onTileClick,
+  ball,
+  passTargets = [],
+  onPass,
 }) => {
-  const geo = GEOMETRY[myTeam === 'T' ? 'mirror' : 'normal'];
+  const geo = GEOMETRY[big ? 'big' : 'normal'][myTeam === 'T' ? 'mirror' : 'normal'];
   const legal = useMemo(() => new Set(legalMoves), [legalMoves]);
   const occupants = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -101,7 +116,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
     if (!portals) return;
     const hopped: Record<string, number> = {};
     for (const id of order) {
-      if (prev[id] && prev[id] !== pos[id] && portalTwin(prev[id]) === pos[id]) hopped[id] = Date.now();
+      if (prev[id] && prev[id] !== pos[id] && portalTwin(prev[id], big) === pos[id]) hopped[id] = Date.now();
     }
     if (!Object.keys(hopped).length) return;
     setWarping((w) => ({ ...w, ...hopped }));
@@ -113,11 +128,11 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
       });
     }, 500);
     return () => window.clearTimeout(t);
-  }, [pos, order, portals]);
+  }, [pos, order, portals, big]);
 
   // Known during the very render where the token's position changes, so the slide is suppressed from the first frame.
   const hopNow = portals
-    ? order.filter((id) => prevPos.current[id] && prevPos.current[id] !== pos[id] && portalTwin(prevPos.current[id]) === pos[id])
+    ? order.filter((id) => prevPos.current[id] && prevPos.current[id] !== pos[id] && portalTwin(prevPos.current[id], big) === pos[id])
     : [];
 
   return (
@@ -126,7 +141,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
         id="board"
         role="group"
         aria-label="Game board"
-        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+        viewBox={VIEW_BOX[big ? 'big' : 'normal']}
         xmlns="http://www.w3.org/2000/svg"
       >
         <defs>
@@ -186,7 +201,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
         )}
         {portals && (
           <g pointerEvents="none" aria-hidden>
-            {PORTAL_TILES.map((k) => {
+            {portalTiles(big).map((k) => {
               const tile = geo.byKey.get(k);
               if (!tile) return null;
               return (
@@ -249,6 +264,39 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
             );
           })}
         </g>
+        {ball && geo.byKey.get(ball) && (() => {
+          // Flat ball in the game's outlined style: centred when loose, a badge on the token when carried.
+          const [x, y] = geo.byKey.get(ball)!.center;
+          const carried = order.some((id) => pos[id] === ball);
+          return (
+            <g
+              pointerEvents="none"
+              transform={`translate(${x + TILE_DX + (carried ? 15 : 0)} ${y + TILE_DY - (carried ? 16 : 0)}) scale(${carried ? 0.75 : 1})`}
+            >
+              <circle r="14" fill="#fff" stroke="#1b1d26" strokeWidth="3" />
+              <path d="M0-6 5.7-1.9 3.5 4.9H-3.5L-5.7-1.9Z" fill="#1b1d26" />
+              <path d="M0-6V-13M5.7-1.9 12.4-4M3.5 4.9 7.6 10.5M-3.5 4.9-7.6 10.5M-5.7-1.9-12.4-4" stroke="#1b1d26" strokeWidth="2" />
+            </g>
+          );
+        })()}
+        {passTargets.map(({ id, path }) => {
+          const to = geo.byKey.get(pos[id])?.center;
+          if (!to) return null;
+          // A portal pass is drawn as two pieces: break the line where it jumps across the board.
+          const d = path
+            .map((k, i) => {
+              const tile = geo.byKey.get(k)!;
+              const jump = i === 0 || Math.abs(Number(k.split(',')[0]) - Number(path[i - 1].split(',')[0])) > 1;
+              return `${jump ? 'M' : 'L'}${tile.center[0] + 3} ${tile.center[1] + 2}`;
+            })
+            .join(' ');
+          return (
+            <g key={id} role="button" aria-label={`Pass to ${players[id]?.f}`} style={{ cursor: 'pointer' }} onClick={() => onPass?.(id)}>
+              <path d={d} fill="none" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeDasharray="2 14" pointerEvents="none" />
+              <circle cx={to[0] + 3} cy={to[1] + 2} r="30" fill="transparent" stroke="#fff" strokeWidth="4" />
+            </g>
+          );
+        })}
       </svg>
     </div>
   );

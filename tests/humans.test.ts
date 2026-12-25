@@ -25,18 +25,6 @@ function autopilot(engine: MatchEngine, ids: string[], opts: { runCards?: boolea
             engine.handle(id, { type: 'game:cardPick', promptId: pm.promptId, cardIds: en && n % 2 ? [prim.id, en.id] : [prim.id] });
             bump('challengePick');
           }
-        } else if (pm.kind === 'tradeOffer') {
-          engine.handle(id, { type: 'game:cardPick', promptId: pm.promptId, cardIds: n % 2 ? [s.hand[0].id] : [] });
-          bump('tradeOffer');
-        } else if (pm.kind === 'tradeRespond') {
-          const accept = n % 3 === 0;
-          engine.handle(id, {
-            type: 'game:tradeRespond',
-            promptId: pm.promptId,
-            accept,
-            cardIds: accept ? s.hand.slice(0, pm.requiredCount || 1).map((c) => c.id) : [],
-          });
-          bump('tradeRespond');
         }
         continue;
       }

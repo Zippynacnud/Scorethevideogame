@@ -19,14 +19,13 @@ import { parseClientMessage } from '../server/validate.ts';
 test('sanitizeModifiers turns junk into a valid config', () => {
   assert.deepEqual(sanitizeModifiers(undefined), DEFAULT_MODIFIERS);
   assert.deepEqual(sanitizeModifiers('nope'), DEFAULT_MODIFIERS);
-  const m = sanitizeModifiers({ blitz: true, greed: true, flop: true, subs: true, portals: true, rspeedIdx: 99, burst: 'yes' });
+  const m = sanitizeModifiers({ blitz: true, greed: true, flop: true, portals: true, rspeedIdx: 99, burst: 'yes' });
   assert.equal(m.blitz, true);
   assert.equal(m.burst, false, 'only real booleans count');
   assert.equal(m.greed, true);
   assert.equal(m.portals, true);
   assert.equal(m.flop, true);
-  assert.equal(m.subs, false, 'Subs was replaced by card requests');
-  assert.equal(sanitizeModifiers({ flopType: 9, subsEveryIdx: -1, subsSecsIdx: 1.5 }).flopType, 0, 'bad indices fall back');
+  assert.equal(sanitizeModifiers({ flopType: 9, flopSecsIdx: 1.5 }).flopType, 0, 'bad indices fall back');
   assert.equal(m.rspeedIdx, 0, 'out-of-range index falls back');
 });
 
@@ -266,7 +265,7 @@ test('Greed: a Card draws 2, then you discard 2, ending back at 5 cards', async 
   assert.ok(plain.atFlip.every((n) => n === 5));
 });
 
-test('Greed, Flop, Subs and Portals do not stop a Turns-pace match from finishing', async () => {
+test('Greed, Flop and Portals do not stop a Turns-pace match from finishing', async () => {
   const engine = new MatchEngine(quietHost('b0'), { timeScale: 0.002, rollMs: 1 });
   engine.start({
     players: [
@@ -275,7 +274,7 @@ test('Greed, Flop, Subs and Portals do not stop a Turns-pace match from finishin
     ],
     pace: 'Turns',
     dif: 'med',
-    mods: sanitizeModifiers({ portals: true, greed: true, flop: true, subs: true, scout: true }),
+    mods: sanitizeModifiers({ portals: true, greed: true, flop: true, scout: true }),
   });
   const t0 = Date.now();
   while (!engine.isOver && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 20));

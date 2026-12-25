@@ -551,6 +551,7 @@ export class GameRoom {
         return;
       }
 
+      case 'game:pass':
       case 'game:dockPick':
       case 'game:tilePick':
       case 'game:cardPick':
@@ -558,7 +559,6 @@ export class GameRoom {
       case 'game:request':
       case 'game:send':
       case 'game:sendBack':
-      case 'game:tradeRespond':
         if (this.started) this.engine.handle(playerId, msg);
         return;
     }

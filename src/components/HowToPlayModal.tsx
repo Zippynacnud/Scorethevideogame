@@ -117,7 +117,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
             </div>
             <div className="guide-subhead">Optional · Team Modes</div>
             <p className="guide-copy m-0 leading-snug">
-              Teammates share cards by request. Flag up to two card types you need; a teammate can send you one,
+              Teammates share cards by request. Flag one card type you need; a teammate can send you one,
               and you send any other card back.
             </p>
           </section>

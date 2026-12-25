@@ -1,14 +1,13 @@
 import { useBackLayer } from '../hooks/useBackLayer';
 import React, { useState } from 'react';
 import {
-  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   ChevronsRight,
   Copy,
   Eye,
   Gauge,
-  Ghost,
+  Ghost, Expand, Hand,
   Orbit,
   Repeat,
   Timer,
@@ -24,8 +23,7 @@ import {
   LIVE_ONLY,
   MOD_DEFS,
   SPEED_LABELS,
-  SUBS_EVERY,
-  SUBS_SECS,
+  TRADING_LABELS,
   isModOn,
   sanitizeModifiers,
   toggleModifier,
@@ -39,11 +37,13 @@ const ICONS: Record<ModKey, LucideIcon> = {
   burst: ChevronsRight,
   greed: Copy,
   flop: Timer,
-  subs: ArrowLeftRight,
   rspeed: Gauge,
+  trading: Repeat,
   portals: Orbit,
   equalizer: Repeat,
   dread: Ghost,
+  bigboard: Expand,
+  freedom: Hand,
 };
 
 const PER_PAGE = 4;
@@ -58,13 +58,11 @@ interface ModifiersModalProps {
   onClose: () => void;
 }
 
-type BlankKey = 'flopType' | 'flopSecsIdx' | 'subsEveryIdx' | 'subsSecsIdx' | 'dreadZoneIdx';
+type BlankKey = 'flopType' | 'flopSecsIdx' | 'dreadZoneIdx';
 
 const BLANK_LENS: Record<BlankKey, number> = {
   flopType: FLOP_TYPES.length,
   flopSecsIdx: FLOP_SECS.length,
-  subsEveryIdx: SUBS_EVERY.length,
-  subsSecsIdx: SUBS_SECS.length,
   dreadZoneIdx: DREAD_ZONES.length,
 };
 
@@ -78,13 +76,9 @@ function describe(
   const fill: Record<string, [BlankKey, string]> = {
     '{zone}': ['dreadZoneIdx', DREAD_ZONES[m.dreadZoneIdx]],
     '{type}': ['flopType', FLOP_TYPES[m.flopType]],
-    '{secs}':
-      key === 'flop'
-        ? ['flopSecsIdx', String(FLOP_SECS[m.flopSecsIdx])]
-        : ['subsSecsIdx', String(SUBS_SECS[m.subsSecsIdx])],
-    '{every}': ['subsEveryIdx', String(SUBS_EVERY[m.subsEveryIdx])],
+    '{secs}': ['flopSecsIdx', String(FLOP_SECS[m.flopSecsIdx])],
   };
-  return desc.split(/(\{type\}|\{secs\}|\{every\}|\{zone\})/).map((part, i) => {
+  return desc.split(/(\{type\}|\{secs\}|\{zone\})/).map((part, i) => {
     const f = fill[part];
     if (!f) return part;
     const [bk, label] = f;
@@ -109,6 +103,7 @@ function describe(
 function badge(key: ModKey, m: Modifiers, soon: boolean, turnsOnly: boolean): string {
   if (soon) return 'Coming soon';
   if (turnsOnly) return 'Live only';
+  if (key === 'trading') return TRADING_LABELS[m.tradingIdx];
   if (key === 'rspeed') return SPEED_LABELS[m.rspeedIdx];
   return isModOn(m, key) ? 'On' : 'Off';
 }

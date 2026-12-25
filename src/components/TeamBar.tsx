@@ -26,11 +26,10 @@ interface Props {
 export function TeamBar({ team, names, card, onSend, onDone }: Props) {
   const [open, setOpen] = useState(false);
   useBackLayer(open, () => setOpen(false));
-  const toggle = (t: CardType) => {
-    const next = team.requests.includes(t)
-      ? team.requests.filter((x) => x !== t)
-      : [...team.requests, t].slice(-MAX_REQUESTS);
-    onSend({ type: 'game:request', cardTypes: next });
+  // One request at a time. Tapping it sends it and closes the menu; tapping the current one withdraws it.
+  const choose = (t: CardType) => {
+    onSend({ type: 'game:request', cardTypes: team.requests.includes(t) ? [] : [t].slice(0, MAX_REQUESTS) });
+    setOpen(false);
   };
   const takers = card ? Object.keys(team.mates).filter((id) => team.mates[id].includes(card.t)) : [];
 
@@ -73,15 +72,12 @@ export function TeamBar({ team, names, card, onSend, onDone }: Props) {
               className="team-btn pick-type"
               title={CARD_TYPE_NAMES[t]}
               aria-pressed={team.requests.includes(t)}
-              onClick={() => toggle(t)}
+              onClick={() => choose(t)}
             >
               {team.requests.includes(t) ? '! ' : ''}
               <CardIcon type={t} />
             </button>
           ))}
-          <button type="button" className="team-btn send" onClick={() => setOpen(false)}>
-            Done
-          </button>
         </div>
       )}
     </div>

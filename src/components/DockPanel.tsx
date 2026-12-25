@@ -108,7 +108,7 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
   const toneClass =
     view.kind === 'message'
       ? view.tone || ''
-      : view.kind === 'countdown' || view.kind === 'reveal' || view.kind === 'tradeResult'
+      : view.kind === 'countdown' || view.kind === 'reveal'
         ? 'ch'
         : '';
 
@@ -118,7 +118,7 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
       <button
         key={b.value}
         type="button"
-        className={`flip${b.alt ? ' alt' : ''}${isFlipCoin ? ' flip-coin' : ''}`}
+        className={`flip${b.alt ? ' alt' : ''}${isFlipCoin ? ' flip-coin' : ''}${b.value === 'run' || b.value === 'card' ? ` pick-${b.value}` : ''}`}
         disabled={b.disabled}
         onClick={() => view.kind === 'message' && view.onPick?.(b.value)}
       >
@@ -135,24 +135,6 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
         </span>
       )}
       {view.kind === 'message' && (
-        view.cards && view.cards.length > 0 ? (
-          <div className="trade-dock dock-copy">
-            <div className="trade-dock-cards">
-              {view.cards.map((c) => (
-                <PlayingCard key={c.id} card={c} size="sm" />
-              ))}
-            </div>
-            <div className="trade-dock-body">
-              {view.big && <p className="big">{view.big}</p>}
-              {view.sub && (
-                <p className={`sub${isDelayedSub ? ` sub-hint${subVisible ? ' show' : ''}` : ''}`}>{view.sub}</p>
-              )}
-              {view.buttons && view.buttons.length > 0 && (
-                <div className="row-btns">{view.buttons.map(renderDockButton)}</div>
-              )}
-            </div>
-          </div>
-        ) : (
           <div className={`msg dock-copy${!view.big && !view.sub && view.buttons?.length ? ' dock-fill' : ''}`}>
             {view.big && <p className="big">{view.big}</p>}
             {view.sub && (
@@ -162,7 +144,6 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
               <div className="row-btns">{view.buttons.map(renderDockButton)}</div>
             )}
           </div>
-        )
       )}
 
       {view.kind === 'coin' && (
@@ -222,21 +203,6 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
                 ))}
               </div>
               <span className="t">{view.myTotal}</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {view.kind === 'tradeResult' && (
-        <div className="msg">
-          <p className="sub" style={{ margin: '0 0 6px', color: 'rgba(255,255,255,0.92)' }}>
-            Swapped {view.count} · you received
-          </p>
-          <div className="rv-trade">
-            <div className="cs">
-              {view.received.map((c) => (
-                <PlayingCard key={c.id} card={c} size="sm" />
-              ))}
             </div>
           </div>
         </div>

@@ -2,7 +2,6 @@ import { CardIcon, TeamBar } from './TeamBar';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { canPlayRole } from '../game/cards';
 import { rollFactor } from '../game/modifiers';
-import { SubsPanel } from './SubsPanel';
 import type { ClientMessage, MatchPublicState, PlayerPrivateState } from '../game/mpTypes';
 import { fx } from '../game/sound';
 import type { Card, DockView, Team, ThemeMode } from '../game/types';
@@ -177,40 +176,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           },
         };
       }
-      if (pm.kind === 'tradeOffer') {
-        return {
-          ...self.dock,
-          buttons: [
-            { label: 'Cancel', value: 'cancel', alt: true },
-            { label: 'Offer card', value: 'swap', disabled: selIds.length !== 1 },
-          ],
-          onPick: (val) => {
-            onSend({
-              type: 'game:cardPick',
-              promptId: pm.promptId,
-              cardIds: val === 'swap' ? selIds : [],
-            });
-          },
-        };
-      }
-      if (pm.kind === 'tradeRespond') {
-        const req = pm.requiredCount || 1;
-        return {
-          ...self.dock,
-          buttons: [
-            { label: 'Decline', value: 'decline', alt: true },
-            { label: 'Accept', value: 'accept', disabled: selIds.length !== req },
-          ],
-          onPick: (val) => {
-            onSend({
-              type: 'game:tradeRespond',
-              promptId: pm.promptId,
-              accept: val === 'accept',
-              cardIds: val === 'accept' ? selIds : [],
-            });
-          },
-        };
-      }
     }
 
     if (self.dock.kind === 'message' && self.dock.buttons?.length && self.dock.promptId) {
@@ -232,7 +197,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const canPickCard = (c: Card): boolean => {
     const pm = self.pickMode;
     if (!pm) return false;
-    if (pm.kind === 'discard' || pm.kind === 'tradeOffer' || pm.kind === 'tradeRespond') return true;
+    if (pm.kind === 'discard') return true;
     if (pm.kind === 'challengePick' && pm.role) {
       return canPlayRole(c, pm.role) || (c.t === 'en' && !pm.noEnergy);
     }
@@ -240,12 +205,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   };
 
   const handleCardClick = useCallback((c: Card) => {
-    const subs = self.subs;
-    if (subs) {
-      const next = subs.myOffer.includes(c.id) ? subs.myOffer.filter((id) => id !== c.id) : [...subs.myOffer, c.id];
-      onSend({ type: 'game:subsOffer', cardIds: next });
-      return;
-    }
     const pm = self.pickMode;
     if (!pm) {
       if (canTapRunCard(c)) {
@@ -270,19 +229,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       });
       return;
     }
-    if (pm.kind === 'tradeOffer') {
-      setSelIds((prev) => (prev.includes(c.id) ? [] : [c.id]));
-      return;
-    }
-    if (pm.kind === 'tradeRespond') {
-      const req = pm.requiredCount || 1;
-      setSelIds((prev) => {
-        if (prev.includes(c.id)) return prev.filter((id) => id !== c.id);
-        if (prev.length >= req) return [...prev.slice(1), c.id];
-        return [...prev, c.id];
-      });
-    }
-  }, [self.pickMode, self.subs, self.hand, canTapRunCard, onSend]);
+  }, [self.pickMode, self.hand, canTapRunCard, onSend]);
 
   const [sendId, setSendId] = useState<number | null>(null);
   // Lower the picked card once it can't be sent: the request went away, the card left the hand,
@@ -367,14 +314,17 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           legalMoves={self.legalMoves}
           myTeam={myTeam}
           portals={match.mods.portals}
+          big={match.mods.bigboard}
           onTileClick={handleTileClick}
+          ball={match.soccer?.tile}
+          passTargets={self.passTargets}
+          onPass={(toId) => onSend({ type: 'game:pass', toId })}
         />
 
-        {self.subs && <SubsPanel subs={self.subs} paused={paused} onSend={onSend} />}
 
         {renderPlayerStrip(myTeam, 'strip-me')}
 
-        {teammateIds.length > 0 && (
+        {teammateIds.length > 0 && self.team.open && (
           <TeamBar
             team={self.team}
             names={Object.fromEntries(teammateIds.map((id, i) => [id, `${match.players[id].n}`]))}
@@ -395,15 +345,15 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             const runReady = canTapRunCard(c);
             const asked = Object.values(self.team.mates).some((types) => types.includes(c.t));
             const owing = Boolean(self.team.owe && !self.pickMode && self.team.owe.gotCardId !== c.id);
-            const pickable = canPickCard(c) || runReady || Boolean(self.subs) || owing || (asked && !self.pickMode);
+            const pickable = canPickCard(c) || runReady || owing || (asked && !self.pickMode);
             return (
               <PlayingCard
                 key={c.id}
                 card={c}
                 pickable={pickable}
                 runReady={runReady}
-                selected={c.id === sendId || selIds.includes(c.id) || Boolean(self.subs?.myOffer.includes(c.id))}
-                wanted={asked || Boolean(self.subs?.mateWant.includes(c.id))}
+                selected={c.id === sendId || selIds.includes(c.id)}
+                wanted={asked}
                 dimmed={Boolean(self.pickMode && !canPickCard(c))}
                 enterDelayMs={enterDelays.get(c.id)}
                 onClick={

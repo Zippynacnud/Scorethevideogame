@@ -321,6 +321,7 @@ export default function App() {
         <div className="sheet" style={{ zIndex: 200 }} onClick={(e) => e.target === e.currentTarget && setConfirmLeave(false)}>
           <div className="box" role="alertdialog" aria-label="Leave?">
             <h2>{screen === 'mpLobby' ? 'Leave the room?' : 'Leave the game?'}</h2>
+            <div className="flex flex-col gap-3 mt-3">
             <button type="button" className="flip w-full" onClick={() => setConfirmLeave(false)}>
               Stay
             </button>
@@ -335,6 +336,7 @@ export default function App() {
             >
               Leave
             </button>
+            </div>
           </div>
         </div>
       )}

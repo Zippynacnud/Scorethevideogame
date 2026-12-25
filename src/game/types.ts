@@ -42,7 +42,6 @@ export type DockView =
       sub?: string;
       subDelayMs?: number;
       subKey?: string;
-      cards?: Card[];
       tone?: '' | 'run' | 'card' | 'ch' | 'atk' | 'def' | 'yel';
       timerMs?: number;
       timerKey?: string;
@@ -51,11 +50,10 @@ export type DockView =
     }
   | { kind: 'coin'; outcome: CoinOutcome; spinKey: number }
   | { kind: 'countdown'; count: number }
-  | { kind: 'reveal'; title: string; oppName: string; oppCards: Card[]; oppTotal: number; myCards: Card[]; myTotal: number }
-  | { kind: 'tradeResult'; count: number; received: Card[] };
+  | { kind: 'reveal'; title: string; oppName: string; oppCards: Card[]; oppTotal: number; myCards: Card[]; myTotal: number };
 
 /** How many card types a player can flag as needed at once. */
-export const MAX_REQUESTS = 2;
+export const MAX_REQUESTS = 1;
 export const CARD_TYPE_NAMES: Record<CardType, string> = {
   atk: 'Attack', def: 'Defense', mid: 'Midfielder', en: 'Energy', run: 'Run', yel: 'Yellow', red: 'Red',
 };

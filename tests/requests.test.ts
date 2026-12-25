@@ -82,3 +82,7 @@ test('the host sets each CPU level, and anyone can rename themselves', () => {
   assert.equal(r.slots.find((s: any) => s.id === palId).name, 'Sam');
   r.destroy();
 });
+
+test('a request is limited to one card type', () => {
+  assert.equal(parseClientMessage({ type: 'game:request', cardTypes: ['run', 'atk'] }), null);
+});

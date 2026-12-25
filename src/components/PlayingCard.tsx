@@ -10,7 +10,7 @@ interface PlayingCardProps {
   pickable?: boolean;
   runReady?: boolean;
   selected?: boolean;
-  /** Subs: someone has marked this card as one they'd like to get. */
+  /** A teammate has asked for this card's type. */
   wanted?: boolean;
   dimmed?: boolean;
   pop?: boolean;

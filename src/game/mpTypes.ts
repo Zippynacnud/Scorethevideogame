@@ -28,8 +28,7 @@ export type ServerDockView =
   | Omit<Extract<DockView, { kind: 'message' }>, 'onPick'> & { promptId?: string }
   | Extract<DockView, { kind: 'coin' }>
   | Extract<DockView, { kind: 'countdown' }>
-  | Extract<DockView, { kind: 'reveal' }>
-  | Extract<DockView, { kind: 'tradeResult' }>;
+  | Extract<DockView, { kind: 'reveal' }>;
 
 export interface MatchPublicState {
   code: string;
@@ -45,28 +44,8 @@ export interface MatchPublicState {
   players: Record<string, PlayerMeta & { connected: boolean; handCount: number }>;
   pos: Record<string, string>;
   trophies: Record<string, number>;
-}
-
-/** What a Subs participant sees: their teammate's whole hand, both offers, and who has marked what. */
-export interface SubsView {
-  windowId: number;
-  leftMs: number;
-  totalMs: number;
-  mateId: string;
-  mateName: string;
-  mateHand: Card[];
-  /** Card ids from my own hand that I'm offering. */
-  myOffer: number[];
-  /** Card ids from my teammate's hand that they're offering. */
-  mateOffer: number[];
-  /** Cards in my teammate's hand that I'd like to get. */
-  myWant: number[];
-  /** Cards in my hand that my teammate would like to get. */
-  mateWant: number[];
-  ready: boolean;
-  mateReady: boolean;
-  canReady: boolean;
-  note?: string;
+  /** Soccer mode only. */
+  soccer: { holder: string | null; tile: string } | null;
 }
 
 export interface PlayerPrivateState {
@@ -74,9 +53,12 @@ export interface PlayerPrivateState {
   myTeam: Team;
   hand: Card[];
   legalMoves: string[];
+  passTargets: { id: string; path: string[] }[];
   /** Card requests within this player's team. Never includes anything about opponents. */
   team: {
     requests: CardType[];
+    /** False while the Trading modifier has card requests closed. */
+    open: boolean;
     mates: Record<string, CardType[]>;
     /** Set while a teammate's card is waiting to be paid back. */
     owe: null | { toId: string; gotCardId: number };
@@ -87,16 +69,13 @@ export interface PlayerPrivateState {
   dock: ServerDockView;
   pickMode: null | {
     promptId: string;
-    kind: 'discard' | 'challengePick' | 'tradeOffer' | 'tradeRespond';
+    kind: 'discard' | 'challengePick';
     role?: 'atk' | 'def';
     /** Dread: Energy cards can't be picked for this Challenge. */
     noEnergy?: boolean;
-    requiredCount?: number;
     fromName?: string;
   };
   idle: boolean;
-  /** Set only during a Subs window, and only for the two teammates swapping. */
-  subs: SubsView | null;
 }
 
 export type ClientMessage =
@@ -113,17 +92,14 @@ export type ClientMessage =
   | { type: 'lobby:start' }
   | { type: 'lobby:rematch' }
   | { type: 'lobby:backToLobby' }
+  | { type: 'game:pass'; toId: string }
   | { type: 'game:dockPick'; promptId: string; value: string }
   | { type: 'game:tilePick'; promptId: string; tileKey: string }
   | { type: 'game:cardPick'; promptId: string; cardIds: number[] }
   | { type: 'game:playRunCard'; cardId?: number }
   | { type: 'game:request'; cardTypes: CardType[] }
   | { type: 'game:send'; toId: string; cardId: number }
-  | { type: 'game:sendBack'; cardId: number }
-  | { type: 'game:tradeRespond'; promptId: string; accept: boolean; cardIds: number[] }
-  | { type: 'game:subsOffer'; cardIds: number[] }
-  | { type: 'game:subsWant'; cardIds: number[] }
-  | { type: 'game:subsReady'; ready: boolean };
+  | { type: 'game:sendBack'; cardId: number };
 
 export type MatchSound =
   | 'move'

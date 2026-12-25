@@ -306,6 +306,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 ))}
               </div>
               <div className="seg">
+                {[false, true].map((v) => (
+                  <button
+                    key={String(v)}
+                    type="button"
+                    disabled={!isHost}
+                    className={lobby.mods.soccer === v ? 'on' : ''}
+                    onClick={() => onSetConfig({ mods: { ...lobby.mods, soccer: v } })}
+                  >
+                    {v ? 'Soccer' : 'Classic'}
+                  </button>
+                ))}
+              </div>
+              <div className="seg">
                 <button type="button" onClick={() => setModsOpen(true)}>
                   {isHost ? 'Edit modifiers' : 'View modifiers'}
                 </button>

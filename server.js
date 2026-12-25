@@ -42,7 +42,7 @@ function pickTeamColor(team, used) {
 }
 
 // src/game/types.ts
-var MAX_REQUESTS = 2;
+var MAX_REQUESTS = 1;
 var CARD_TYPE_NAMES = {
   atk: "Attack",
   def: "Defense",
@@ -69,6 +69,31 @@ function addTile(c, y, col, goal = 0) {
 ["yellow", "red", "orange", "lime", "orange", "red", "yellow"].forEach(
   (k, i) => addTile(3, 2 * i, k, i === 0 ? 1 : i === 6 ? 2 : 0)
 );
+var BIG_TILES = {};
+[
+  [-1, 0, 12],
+  [0, -1, 13],
+  [1, 0, 12],
+  [2, -1, 13],
+  [3, -2, 14],
+  [4, -1, 13],
+  [5, 0, 12],
+  [6, -1, 13],
+  [7, 0, 12]
+].forEach(([c, from, to]) => {
+  for (let y = from; y <= to; y += 2) {
+    const d = Math.abs(y - 6);
+    const col = d === 8 ? "yellow" : c === 3 && d === 0 ? "lime" : d <= 2 ? "green" : d <= 4 ? "orange" : "red";
+    BIG_TILES[`${c},${y}`] = { c, y, col, goal: d === 8 ? y < 6 ? 1 : 2 : 0 };
+  }
+});
+var boardTiles = (big = false) => big ? BIG_TILES : TILES;
+var targetGoal = (team, big = false) => team === "B" ? big ? "3,-2" : "3,0" : big ? "3,14" : "3,12";
+function startTiles(team, size, big = false) {
+  const front = team === "B" ? big ? "3,12" : "3,10" : big ? "3,0" : "3,2";
+  const corners = cornerTiles(team, big);
+  return size > 2 ? [...corners, front] : size > 1 ? corners : [front];
+}
 var NB = [
   [0, -2],
   [0, 2],
@@ -77,62 +102,73 @@ var NB = [
   [-1, -1],
   [-1, 1]
 ];
-function portalTwin(key) {
-  const t = TILES[key];
-  if (!t || t.c !== 0 && t.c !== 6) return null;
-  const twin = `${t.c === 0 ? 6 : 0},${t.y}`;
-  return TILES[twin] ? twin : null;
+function portalTwin(key, big = false) {
+  const tiles = boardTiles(big);
+  const t = tiles[key];
+  if (!t || t.c !== (big ? -1 : 0) && t.c !== (big ? 7 : 6)) return null;
+  const twin = `${6 - t.c},${t.y}`;
+  return tiles[twin] ? twin : null;
 }
-var PORTAL_TILES = Object.keys(TILES).filter((k) => portalTwin(k) !== null);
+var portalTiles = (big = false) => Object.keys(boardTiles(big)).filter((k) => portalTwin(k, big) !== null);
+var PORTAL_TILES = portalTiles();
 var CORNERS = {
   B: ["0,11", "6,11"],
   T: ["0,1", "6,1"]
 };
+var BIG_CORNERS = {
+  B: ["-1,12", "7,12"],
+  T: ["-1,0", "7,0"]
+};
+function cornerTiles(team, big = false) {
+  return (big ? BIG_CORNERS : CORNERS)[team];
+}
 function hexDist(a, b) {
-  const A = TILES[a];
-  const B = TILES[b];
+  const A = BIG_TILES[a];
+  const B = BIG_TILES[b];
   const dx = Math.abs(A.c - B.c);
   const dy = Math.abs(A.y - B.y);
   return dx + Math.max(0, (dy - dx) / 2);
 }
-function portalDist(a, b) {
+function portalDist(a, b, big = false) {
   let best = hexDist(a, b);
-  for (const edge of PORTAL_TILES) {
-    const twin = portalTwin(edge);
+  for (const edge of portalTiles(big)) {
+    const twin = portalTwin(edge, big);
     best = Math.min(best, hexDist(a, edge) + 1 + hexDist(twin, b));
   }
   return best;
 }
 function isOwnHalf(team, tileKey) {
-  const t = TILES[tileKey];
+  const t = BIG_TILES[tileKey];
   if (!t) return false;
   return team === "B" ? t.y >= 6 : t.y <= 6;
 }
-function dreadBlocks(team, tileKey, zoneIdx) {
-  const t = TILES[tileKey];
+function dreadBlocks(team, tileKey, zoneIdx, big = false) {
+  const t = boardTiles(big)[tileKey];
   if (!t || isOwnHalf(team, tileKey)) return false;
   return t.col === "red" || zoneIdx === 0 && t.col === "orange";
 }
 var MAX_PER_TILE = 2;
-function returnTiles(team, others) {
+function returnTiles(team, others, big = false) {
+  const tiles = boardTiles(big);
   const count = (k) => others.filter((o) => o === k).length;
-  const corners = CORNERS[team];
+  const corners = cornerTiles(team, big);
   const open = corners.filter((k) => count(k) === 0);
   if (open.length) return open;
   const room = corners.filter((k) => count(k) < MAX_PER_TILE);
   if (room.length) return room;
-  return Object.keys(TILES).filter(
-    (k) => !TILES[k].goal && count(k) === 0 && corners.some((c) => hexDist(c, k) === 1)
+  return Object.keys(tiles).filter(
+    (k) => !tiles[k].goal && count(k) === 0 && corners.some((c) => hexDist(c, k) === 1)
   );
 }
-function getLegalMoves(w, range, players, order, pos, trophies, busy, portals = false) {
+function getLegalMoves(w, range, players, order, pos, trophies, busy, portals = false, big = false) {
+  const tiles = boardTiles(big);
   const team = players[w].team;
   const own = team === "B" ? 2 : 1;
   const enemy = team === "B" ? 1 : 2;
   const out = [];
   const occ = (k) => order.filter((p) => pos[p] === k);
   const okTile = (k) => {
-    const t = TILES[k];
+    const t = tiles[k];
     if (!t || t.goal === own) return false;
     if (t.goal === enemy && trophies[w] < 3) return false;
     const os = occ(k).filter((p) => p !== w);
@@ -143,9 +179,9 @@ function getLegalMoves(w, range, players, order, pos, trophies, busy, portals = 
     return true;
   };
   const neighbors = (k) => {
-    const t = TILES[k];
+    const t = tiles[k];
     const next = NB.map(([dc, dy]) => `${t.c + dc},${t.y + dy}`);
-    const twin = portals ? portalTwin(k) : null;
+    const twin = portals ? portalTwin(k, big) : null;
     if (twin) next.push(twin);
     return next.filter(okTile);
   };
@@ -154,13 +190,39 @@ function getLegalMoves(w, range, players, order, pos, trophies, busy, portals = 
   };
   neighbors(pos[w]).forEach((a) => {
     put(a);
-    if (range > 1 && !TILES[a].goal && !occ(a).some((p) => p !== w)) {
+    if (range > 1 && !tiles[a].goal && !occ(a).some((p) => p !== w)) {
       neighbors(a).forEach((b) => {
         if (b !== pos[w]) put(b);
       });
     }
   });
   return out;
+}
+function passPaths(a, b, big = false, portals = false) {
+  const tiles = boardTiles(big);
+  const direct = [];
+  const trick = [];
+  for (const [dc, dy] of NB) {
+    const path2 = [a];
+    let at = a;
+    let hopped = false;
+    for (; ; ) {
+      const { c, y } = tiles[at];
+      let next = `${c + dc},${y + dy}`;
+      if (!tiles[next]) {
+        const outward = dc !== 0 && !tiles[`${c + dc},${y - dy}`];
+        next = portals && !hopped && outward ? portalTwin(at, big) : null;
+        hopped = true;
+      }
+      if (!next || next === a) break;
+      path2.push(at = next);
+      if (at === b) {
+        (hopped ? trick : direct).push(path2);
+        break;
+      }
+    }
+  }
+  return [...direct, ...trick];
 }
 
 // src/game/cards.ts
@@ -282,12 +344,12 @@ function hitChance(hand, dif) {
   const swing = (strength - 0.5) * 1.6 * HAND_AWARENESS[dif];
   return Math.max(0.05, Math.min(1, base * (1 + swing)));
 }
-function botChooseMove(w, legal, players, order, pos, trophies, busy, dif, hand, portals = false, noEnergy = () => false) {
+function botChooseMove(w, legal, players, order, pos, trophies, busy, dif, hand, portals = false, noEnergy = () => false, big = false) {
   const d = DIFFICULTY_CFG[dif];
-  const dist = portals ? portalDist : hexDist;
+  const dist = portals ? (a, b) => portalDist(a, b, big) : hexDist;
   const T = players[w].team;
-  const eg = T === "B" ? "3,0" : "3,12";
-  const og = T === "B" ? "3,12" : "3,0";
+  const eg = targetGoal(T, big);
+  const og = targetGoal(T === "B" ? "T" : "B", big);
   const occ = (k) => order.filter((p) => pos[p] === k);
   const foes = order.filter((q) => players[q].team !== T);
   const thr = foes.filter((e) => trophies[e] >= 3 && !busy[e] && players[e].connected !== false);
@@ -332,26 +394,28 @@ var ROLL_FACTORS = [1, 0.5, 0.75, 1.375, 1.875];
 var FLOP_TYPES = ["cards", "runs", "cards or runs"];
 var FLOP_SECS = [2, 3, 5, 8, 12];
 var FLOP_STREAK = 5;
-var SUBS_EVERY = [25, 50, 75, 100];
-var SUBS_SECS = [5, 10, 15, 20, 25];
 var DEFAULT_MODIFIERS = {
   blitz: false,
   scout: false,
   burst: false,
   greed: false,
   flop: false,
-  subs: false,
   portals: false,
   equalizer: false,
   dread: false,
+  bigboard: false,
+  freedom: false,
   dreadZoneIdx: 0,
   rspeedIdx: 0,
+  tradingIdx: 0,
+  soccer: false,
   flopType: 0,
-  flopSecsIdx: 2,
-  subsEveryIdx: 0,
-  subsSecsIdx: 1
+  flopSecsIdx: 2
 };
-var IMPLEMENTED = /* @__PURE__ */ new Set(["blitz", "scout", "burst", "greed", "flop", "rspeed", "portals", "equalizer", "dread"]);
+var BREAK_EVERY = 30;
+var BREAK_SECS = 30;
+var TRADING_LABELS = ["Whenever", `Every ${BREAK_EVERY} flips`, "Off"];
+var IMPLEMENTED = /* @__PURE__ */ new Set(["blitz", "scout", "burst", "greed", "flop", "rspeed", "portals", "equalizer", "dread", "bigboard", "freedom", "trading"]);
 var MOD_DEFS = [
   { key: "blitz", name: "Blitz", desc: "Runs twice as likely" },
   { key: "scout", name: "Scout", desc: "Cards twice as likely" },
@@ -359,9 +423,12 @@ var MOD_DEFS = [
   { key: "greed", name: "Greed", desc: "Card becomes draw 2, then discard 2" },
   { key: "flop", name: "Flop", desc: "Every 5 {type} in a row, block opponents for {secs} seconds" },
   { key: "equalizer", name: "Equalizer", desc: "Flips alternate Run, Card, Run, Card. No luck" },
+  { key: "freedom", name: "Freedom", desc: "Choose Run or Card on every flip" },
+  { key: "trading", name: "Trading", desc: "When teammates can trade cards. Breaks last 30 seconds" },
   { key: "rspeed", name: "Roll speed", desc: "Adjust roll speed" },
   { key: "portals", name: "Portals", desc: "From a side edge, jump to the same row on the opposite edge" },
-  { key: "dread", name: "Dread", desc: "No Energy for you on enemy {zone} tiles" }
+  { key: "dread", name: "Dread", desc: "No Energy for you on enemy {zone} tiles" },
+  { key: "bigboard", name: "Big Board", desc: "An extra ring of tiles: 69 instead of 41" }
 ];
 var int = (v, len, fallback) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < len ? v : fallback;
 function sanitizeModifiers(raw) {
@@ -374,18 +441,20 @@ function sanitizeModifiers(raw) {
     burst: on("burst"),
     greed: on("greed"),
     flop: on("flop"),
-    subs: on("subs"),
     portals: on("portals"),
     equalizer: on("equalizer"),
     dread: on("dread"),
+    bigboard: on("bigboard"),
+    freedom: on("freedom"),
     dreadZoneIdx: int(r.dreadZoneIdx, DREAD_ZONES.length, d.dreadZoneIdx),
     rspeedIdx: IMPLEMENTED.has("rspeed") ? int(r.rspeedIdx, SPEED_LABELS.length, 0) : 0,
     flopType: int(r.flopType, FLOP_TYPES.length, d.flopType),
-    flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx),
-    subsEveryIdx: int(r.subsEveryIdx, SUBS_EVERY.length, d.subsEveryIdx),
-    subsSecsIdx: int(r.subsSecsIdx, SUBS_SECS.length, d.subsSecsIdx)
+    soccer: r.soccer === true,
+    tradingIdx: int(r.tradingIdx, TRADING_LABELS.length, 0),
+    flopSecsIdx: int(r.flopSecsIdx, FLOP_SECS.length, d.flopSecsIdx)
   };
   if (m.blitz && m.scout) m.scout = false;
+  if (m.freedom) m.blitz = m.scout = m.equalizer = m.flop = false;
   if (m.equalizer) {
     m.blitz = false;
     m.scout = false;
@@ -395,6 +464,7 @@ function sanitizeModifiers(raw) {
 }
 function isModOn(m, k) {
   if (k === "rspeed") return m.rspeedIdx !== 0;
+  if (k === "trading") return m.tradingIdx !== 0;
   return m[k];
 }
 function activeModNames(m) {
@@ -458,6 +528,7 @@ var Piles = class {
 };
 
 // src/game/match/MatchEngine.ts
+var BALL_START = "3,6";
 var CHALLENGE_TIMER_MS = 12e3;
 var LIVE_HINT_DELAY_MS = 6e3;
 var OFFLINE_PROMPT_FALLBACK_MS = 2e3;
@@ -483,20 +554,7 @@ var MatchEngine = class {
   /** Flop: game-milliseconds of block each player has left. */
   blockMs = {};
   blockLoops = /* @__PURE__ */ new Set();
-  /** Subs: coin flips counted across all players, and the swap window's state. */
-  rollCount = 0;
-  subsDue = false;
-  subsOn = false;
-  subsLauncher = false;
-  subsWindowId = 0;
-  subsLeftMs = 0;
-  subsTotalMs = 0;
-  subsPairs = [];
-  subsOffer = {};
-  subsWant = {};
-  subsReady = {};
-  subsNote = {};
-  /** True from the moment a player commits to an action until it finishes; Subs waits for everyone to be out of one. */
+  /** True from the moment a player commits to an action until it finishes. */
   inAction = {};
   timeScale;
   // Match state
@@ -518,18 +576,27 @@ var MatchEngine = class {
   dockByPlayer = {};
   legalMovesByPlayer = {};
   requests = {};
+  flips = 0;
+  /** Soccer: who has the ball, team scores, and seconds left before the next kickoff. */
+  holder = null;
+  score = { B: 0, T: 0 };
+  kickLeft = 0;
+  /** Soccer, Turns pace: the team that was just scored on, so it plays next. */
+  kickTeam = null;
+  /** Soccer: where the ball lies while nobody holds it. */
+  ballAt = BALL_START;
+  breakDue = false;
+  /** Seconds left in the current trading break; 0 when play is running. */
+  breakLeft = 0;
   /** Keyed by who owes a card back. */
   swaps = {};
   tilePromptIdByPlayer = {};
   pickModeByPlayer = {};
   idleByPlayer = {};
-  /** Requester -> the teammate they asked to trade with. */
-  tradeReqByPlayer = {};
   runCardPickByPlayer = {};
   pendingDock = {};
   pendingTile = {};
   pendingCard = {};
-  pendingTradeResp = {};
   constructor(host, opts = {}) {
     this.host = host;
     this.rollMs = opts.rollMs ?? 680;
@@ -620,7 +687,7 @@ var MatchEngine = class {
     for (const id of Object.keys(this.pendingTile)) {
       const pt = this.pendingTile[id];
       if (!pt) continue;
-      const legal = getLegalMoves(id, pt.range, bp, this.order, this.pos, this.trophies, this.busy, this.mods.portals);
+      const legal = getLegalMoves(id, pt.range, bp, this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
       pt.legal = legal;
       this.legalMovesByPlayer[id] = legal;
       if (!legal.length) {
@@ -652,8 +719,98 @@ var MatchEngine = class {
       order: this.order,
       players,
       pos: { ...this.pos },
-      trophies: { ...this.trophies }
+      trophies: { ...this.trophies },
+      soccer: this.mods.soccer ? { holder: this.holder, tile: this.holder ? this.pos[this.holder] : this.ballAt } : null
     };
+  }
+  /** Flip and the other dock buttons can't be used mid-swap, so say what to do instead of offering them. */
+  /** What movement and CPUs treat as trophies: in Soccer only the ball carrier "has three". */
+  marks() {
+    if (!this.mods.soccer) return this.trophies;
+    return Object.fromEntries(this.order.map((p) => [p, p === this.holder ? 3 : 0]));
+  }
+  /** Teammates the carrier has a clear line to, with the route. Only opponents block it. */
+  passTargets(w) {
+    if (!this.mods.soccer || this.holder !== w || this.over || this.kickLeft) return [];
+    const team = this.matchPlayers[w].team;
+    const blocked = new Set(this.order.filter((q) => this.matchPlayers[q].team !== team).map((q) => this.pos[q]));
+    return this.teammates(w).flatMap((mate) => {
+      if (this.busy[mate] || !this.host.isConnected(mate)) return [];
+      const path2 = passPaths(this.pos[w], this.pos[mate], this.mods.bigboard, this.mods.portals).find(
+        (route) => !route.slice(1, -1).some((k) => blocked.has(k))
+      );
+      return path2 ? [{ id: mate, path: path2 }] : [];
+    });
+  }
+  /**
+   * CPU defense: the reachable tile that cuts the most open passing lines. Null when there is nothing to cut,
+   * or the carrier can be challenged right now.
+   */
+  blockTile(w, legal) {
+    const carrier = this.holder;
+    if (!carrier) return null;
+    const team = this.matchPlayers[carrier].team;
+    if (this.matchPlayers[w].team === team || legal.includes(this.pos[carrier])) return null;
+    const standing = new Set(
+      this.order.filter((q) => q !== w && this.matchPlayers[q].team !== team).map((q) => this.pos[q])
+    );
+    const open = this.teammates(carrier).flatMap(
+      (mate) => passPaths(this.pos[carrier], this.pos[mate], this.mods.bigboard, this.mods.portals).map((path2) => path2.slice(1, -1)).filter((between) => between.length && !between.some((k) => standing.has(k)))
+    );
+    const cuts = (k) => open.filter((between) => between.includes(k)).length;
+    const best = Math.max(0, ...legal.map(cuts));
+    if (!best) return null;
+    return argmin(legal.filter((k) => cuts(k) === best), (k) => hexDist(k, this.pos[carrier]));
+  }
+  /** A turn prompt (Flip, or Run and Card) is waiting on this player. */
+  canPassNow(w) {
+    const d = this.dockByPlayer[w];
+    return Boolean(this.pendingDock[w] && d?.kind === "message" && d.buttons?.some((b) => b.value === "f" || b.value === "run"));
+  }
+  pass(w, to) {
+    if (!this.passTargets(w).some((t) => t.id === to)) return;
+    this.holder = to;
+    this.host.sound(w, "move");
+    this.emit();
+  }
+  goalScored(w, g) {
+    const team = this.matchPlayers[w].team;
+    const mine = this.order.filter((p) => this.matchPlayers[p].team === team);
+    this.score[team]++;
+    for (const p of mine) this.trophies[p] = this.score[team];
+    if (this.score[team] >= 3) return this.winGame(w);
+    this.holder = null;
+    this.ballAt = BALL_START;
+    for (const t of ["B", "T"]) {
+      const side = this.order.filter((p) => this.matchPlayers[p].team === t);
+      const spots = startTiles(t, side.length, this.mods.bigboard);
+      side.forEach((p, i) => this.pos[p] = spots[i]);
+    }
+    this.kickTeam = team === "B" ? "T" : "B";
+    this.kickLeft = 3;
+    void (async () => {
+      while (this.kickLeft > 0 && !this.over) {
+        this.emit();
+        await this.sleep(1e3, g);
+        this.kickLeft--;
+      }
+      this.emit();
+    })().catch(() => {
+    });
+  }
+  dockFor(id) {
+    if (this.over && this.finalDock[id]) return this.finalDock[id];
+    if (!this.over && this.kickLeft) {
+      return { kind: "message", big: "Goal!", sub: `Kickoff in ${this.kickLeft}`, tone: "run" };
+    }
+    if (!this.over && this.breakLeft) {
+      const sub = this.swaps[id] ? "Tap a card to send back" : "Trade cards with your team";
+      return { kind: "message", big: `Break ${this.breakLeft}s`, sub, tone: "card" };
+    }
+    const dock = this.dockByPlayer[id] || { kind: "message", big: "Score", sub: "" };
+    if (this.over || dock.kind !== "message" || !dock.buttons?.length || !this.swapping(id)) return dock;
+    const label = this.swaps[id] ? "Send a card back first" : "Waiting for card\u2026";
+    return { ...dock, buttons: [{ value: "swap-wait", label, alt: true, disabled: true }] };
   }
   privateState(id) {
     return {
@@ -661,16 +818,17 @@ var MatchEngine = class {
       myTeam: this.matchPlayers[id]?.team ?? "B",
       hand: this.hands[id] || [],
       legalMoves: this.over ? [] : this.legalMovesByPlayer[id] || [],
+      passTargets: this.canPassNow(id) ? this.passTargets(id) : [],
       tilePromptId: this.over ? void 0 : this.tilePromptIdByPlayer[id],
       team: {
         requests: this.requests[id] || [],
+        open: this.canTrade(),
         mates: Object.fromEntries(this.teammates(id).map((m) => [m, this.wants(m)])),
         owe: this.swaps[id] || null,
         waitingOn: Object.keys(this.swaps).find((p) => this.swaps[p].toId === id) || null
       },
-      dock: this.over && this.finalDock[id] || this.dockByPlayer[id] || { kind: "message", big: "Score", sub: "" },
+      dock: this.dockFor(id),
       pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
-      subs: this.over ? null : this.subsViewFor(id),
       idle: this.over ? false : !!this.idleByPlayer[id]
     };
   }
@@ -696,6 +854,14 @@ var MatchEngine = class {
       return;
     }
     switch (msg.type) {
+      case "game:pass": {
+        const p = this.pendingDock[playerId];
+        if (!p || !this.canPassNow(playerId) || !this.passTargets(playerId).some((t) => t.id === msg.toId)) return;
+        this.pendingDock[playerId] = null;
+        this.clearPromptFallback(playerId);
+        p.resolve(`pass:${msg.toId}`);
+        return;
+      }
       case "game:dockPick": {
         const p = this.pendingDock[playerId];
         if (!p || p.promptId !== msg.promptId) return;
@@ -734,15 +900,6 @@ var MatchEngine = class {
           if (!primary) return;
           const rest = picked.filter((c) => c !== primary);
           if (rest.length > 0 && (rest.length > 1 || rest[0].t !== "en" || this.noEnergy(playerId))) return;
-        } else if (p.kind === "tradeOffer") {
-          if (picked.length === 0) {
-            this.pendingCard[playerId] = null;
-            this.pickModeByPlayer[playerId] = null;
-            this.clearPromptFallback(playerId);
-            p.resolve(null);
-            return;
-          }
-          if (picked.length !== 1) return;
         }
         this.pendingCard[playerId] = null;
         this.pickModeByPlayer[playerId] = null;
@@ -767,9 +924,10 @@ var MatchEngine = class {
           this.boardPlayers(),
           this.order,
           this.pos,
-          this.trophies,
+          this.marks(),
           this.busy,
-          this.mods.portals
+          this.mods.portals,
+          this.mods.bigboard
         );
         if (!twoMoves.length) {
           this.host.toast(playerId, "No legal moves");
@@ -782,14 +940,14 @@ var MatchEngine = class {
         return;
       }
       case "game:request": {
-        if (!this.active || this.over || !this.teammates(playerId).length) return;
+        if (!this.active || this.over || !this.canTrade() || !this.teammates(playerId).length) return;
         this.requests[playerId] = [...new Set(msg.cardTypes)].slice(0, MAX_REQUESTS);
         this.emit();
         this.cpuHelp();
         return;
       }
       case "game:send": {
-        if (!this.active || this.over) return;
+        if (!this.active || this.over || !this.canTrade()) return;
         const card = (this.hands[playerId] || []).find((c) => c.id === msg.cardId);
         if (!card || !this.teammates(playerId).includes(msg.toId)) return;
         if (!this.wants(msg.toId).includes(card.t)) return;
@@ -804,39 +962,6 @@ var MatchEngine = class {
         this.payBack(playerId, card);
         return;
       }
-      case "game:subsOffer":
-        this.subsSetOffer(playerId, msg.cardIds);
-        return;
-      case "game:subsWant":
-        this.subsSetWant(playerId, msg.cardIds);
-        return;
-      case "game:subsReady":
-        this.subsSetReady(playerId, msg.ready);
-        return;
-      case "game:tradeRespond": {
-        const p = this.pendingTradeResp[playerId];
-        if (!p || p.promptId !== msg.promptId) return;
-        if (!msg.accept) {
-          this.pendingTradeResp[playerId] = null;
-          this.pickModeByPlayer[playerId] = null;
-          this.clearPromptFallback(playerId);
-          p.resolve({ accept: false, cards: [] });
-          return;
-        }
-        const hand = this.hands[playerId] || [];
-        const picked = [];
-        for (const id of msg.cardIds) {
-          const found = hand.find((c) => c.id === id && !picked.includes(c));
-          if (!found) return;
-          picked.push(found);
-        }
-        if (picked.length !== p.requiredCount) return;
-        this.pendingTradeResp[playerId] = null;
-        this.pickModeByPlayer[playerId] = null;
-        this.clearPromptFallback(playerId);
-        p.resolve({ accept: true, cards: picked });
-        return;
-      }
     }
   }
   nextPromptId() {
@@ -847,8 +972,7 @@ var MatchEngine = class {
     return [
       this.pendingDock[playerId],
       this.pendingTile[playerId],
-      this.pendingCard[playerId],
-      this.pendingTradeResp[playerId]
+      this.pendingCard[playerId]
     ].filter((p) => Boolean(p));
   }
   clearPromptFallback(playerId) {
@@ -887,12 +1011,13 @@ var MatchEngine = class {
         this.boardPlayers(),
         this.order,
         this.pos,
-        this.trophies,
+        this.marks(),
         this.busy,
         this.dif,
         this.hands[playerId],
         this.mods.portals,
-        (p, tile) => this.noEnergy(p, tile)
+        (p, tile) => this.noEnergy(p, tile),
+        this.mods.bigboard
       ) : null;
       t.resolve(pick);
     }
@@ -910,12 +1035,6 @@ var MatchEngine = class {
         c.resolve(null);
       }
     }
-    const tr = this.pendingTradeResp[playerId];
-    if (tr) {
-      this.pendingTradeResp[playerId] = null;
-      this.pickModeByPlayer[playerId] = null;
-      tr.resolve({ accept: false, cards: [] });
-    }
   }
   cancelPlayerPrompts(playerId) {
     this.clearPromptFallback(playerId);
@@ -925,8 +1044,6 @@ var MatchEngine = class {
     this.pendingTile[playerId] = null;
     this.pendingCard[playerId]?.cancel();
     this.pendingCard[playerId] = null;
-    this.pendingTradeResp[playerId]?.cancel();
-    this.pendingTradeResp[playerId] = null;
     this.legalMovesByPlayer[playerId] = [];
     this.tilePromptIdByPlayer[playerId] = void 0;
     this.pickModeByPlayer[playerId] = null;
@@ -977,7 +1094,7 @@ var MatchEngine = class {
   }
   /** Dread: would player `p` be barred from Energy in a Challenge on `tile`? */
   noEnergy(p, tile = this.pos[p]) {
-    return this.mods.dread && dreadBlocks(this.teamOf(p), tile, this.mods.dreadZoneIdx);
+    return this.mods.dread && dreadBlocks(this.teamOf(p), tile, this.mods.dreadZoneIdx, this.mods.bigboard);
   }
   /** The cards `p` can actually put into a Challenge on `tile`. */
   challengeHand(p, tile) {
@@ -1020,7 +1137,6 @@ var MatchEngine = class {
       big,
       sub,
       tone,
-      ...opts?.cards?.length ? { cards: opts.cards } : void 0,
       ...opts?.subDelayMs !== void 0 ? { subDelayMs: opts.subDelayMs, subKey: opts.subKey } : void 0,
       ...opts?.timerMs !== void 0 ? { timerMs: opts.timerMs, timerKey: opts.timerKey } : void 0
     };
@@ -1035,7 +1151,6 @@ var MatchEngine = class {
         sub,
         tone,
         promptId,
-        ...timer?.cards?.length ? { cards: timer.cards } : void 0,
         ...timer?.timerMs !== void 0 ? { timerMs: timer.timerMs, timerKey: timer.timerKey || promptId } : void 0,
         buttons: opts.map(([label, value], i) => ({ label, value, alt: i > 0 }))
       };
@@ -1117,53 +1232,6 @@ var MatchEngine = class {
       this.emit();
     });
   }
-  pickTradeOfferPrompt(playerId) {
-    return new Promise((resolve) => {
-      const promptId = this.nextPromptId();
-      this.dockByPlayer[playerId] = {
-        kind: "message",
-        big: "Trade",
-        sub: "Tap a card to offer your teammate",
-        ...this.pace === "Live" ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: promptId } : void 0,
-        tone: "ch"
-      };
-      this.pickModeByPlayer[playerId] = { promptId, kind: "tradeOffer" };
-      this.pendingCard[playerId] = {
-        promptId,
-        kind: "tradeOffer",
-        resolve,
-        cancel: () => resolve(null)
-      };
-      this.emit();
-    });
-  }
-  askTradeRespondPrompt(mateId, fromName, offeredCards) {
-    return new Promise((resolve) => {
-      const promptId = this.nextPromptId();
-      const requiredCount = offeredCards.length;
-      this.dockByPlayer[mateId] = {
-        kind: "message",
-        big: `${fromName} offers`,
-        sub: "Select a card in hand to trade back",
-        cards: offeredCards,
-        tone: "ch"
-      };
-      this.pickModeByPlayer[mateId] = {
-        promptId,
-        kind: "tradeRespond",
-        requiredCount,
-        fromName
-      };
-      this.pendingTradeResp[mateId] = {
-        promptId,
-        requiredCount,
-        resolve,
-        cancel: () => resolve({ accept: false, cards: [] })
-      };
-      if (!this.host.isConnected(mateId)) this.schedulePromptFallback(mateId);
-      this.emit();
-    });
-  }
   /** Spaces a coin RUN moves: 1, or up to 2 with Burst. */
   coinRunRange() {
     return this.mods.burst ? 2 : 1;
@@ -1179,9 +1247,21 @@ var MatchEngine = class {
     if (!this.mods.equalizer) return "";
     return `Next: ${(this.eqNext[w] ?? "RUN") === "RUN" ? "Run" : "Card"}`;
   }
-  async spinCoin(w, g) {
+  /** The turn prompt's buttons: one coin, or with Freedom a choice of the two sides. */
+  flipButtons() {
+    return this.mods.freedom ? [["Run", "run"], ["Card", "card"]] : [["Flip coin", "f"]];
+  }
+  /** Freedom: a CPU draws when it can't attack (and sometimes when it can't defend), otherwise it runs. */
+  cpuPick(w) {
+    if ((this.marks()[w] || 0) >= 3) return "RUN";
+    const has = (t) => (this.hands[w] || []).some((c) => c.t === t || c.t === "mid");
+    return !has("atk") || !has("def") && Math.random() < 0.5 ? "CARD" : "RUN";
+  }
+  /** `pressed` is the button a person used; it only decides the outcome under Freedom. */
+  async spinCoin(w, g, pressed) {
     await this.waitSwap(w, g);
-    const out = this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
+    const out = this.mods.freedom ? this.matchPlayers[w].human ? pressed === "card" ? "CARD" : "RUN" : this.cpuPick(w) : this.mods.equalizer ? this.equalizerFlip(w) : coinFlip(pRun(this.mods));
+    this.countFlip(g);
     const rollMs = Math.max(1, Math.round(this.rollMs * rollFactor(this.mods)));
     const isHuman = this.matchPlayers[w].human;
     const cols = ["#7ed957", "#ff3131", "#fddc5c", "#38b6ff"];
@@ -1211,12 +1291,12 @@ var MatchEngine = class {
       if (id !== w) this.host.chipFlash(id, { playerId: w, color: endColor, label: out, durationMs: 1200 });
     }
     this.recordFlop(w, out, g);
-    this.recordRoll(g);
     return out;
   }
   sendCorner(p) {
     const others = this.order.filter((q) => q !== p).map((q) => this.pos[q]);
-    this.pos[p] = pickRandom(returnTiles(this.matchPlayers[p].team, others));
+    if (this.mods.soccer && !this.holder) others.push(this.ballAt, this.ballAt);
+    this.pos[p] = pickRandom(returnTiles(this.matchPlayers[p].team, others, this.mods.bigboard));
   }
   winGame(w) {
     if (this.over) return;
@@ -1347,7 +1427,7 @@ var MatchEngine = class {
           }
         }
       } else if (!this.matchPlayers[cur].human) {
-        act = botReact(cur, o, role, { ...this.hands, [cur]: this.challengeHand(cur) }, this.trophies, this.matchPlayers, this.levels[cur]);
+        act = botReact(cur, o, role, { ...this.hands, [cur]: this.challengeHand(cur) }, this.marks(), this.matchPlayers, this.levels[cur]);
       } else {
         act = "n";
       }
@@ -1382,6 +1462,10 @@ var MatchEngine = class {
         both.forEach((p) => {
           this.hands[p].forEach((c) => this.discard(p, c));
           this.hands[p] = [];
+          if (this.holder === p) {
+            this.ballAt = this.pos[p];
+            this.holder = null;
+          }
           this.sendCorner(p);
         });
         both.forEach((p) => this.drawUp(p));
@@ -1557,7 +1641,8 @@ var MatchEngine = class {
     const { att, def, both, humans: humanParticipants, g } = ctx;
     const sayParticipants = (fn) => this.challengeSay(ctx, fn);
     const loser = winner === att ? def : att;
-    this.trophies[winner] = Math.min(3, this.trophies[winner] + 1);
+    if (!this.mods.soccer) this.trophies[winner] = Math.min(3, this.trophies[winner] + 1);
+    else if (this.holder === loser) this.holder = winner;
     this.sendCorner(loser);
     if (this.matchPlayers[winner].human) {
       this.host.sound(winner, "trophy");
@@ -1584,7 +1669,7 @@ var MatchEngine = class {
       await this.sleep(420, g);
       if (this.busy[w] || this.over) return;
     }
-    let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
+    let legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
     if (!legal.length) {
       if (human) {
         this.setPlayerMsg(w, "No moves", "Nowhere to go");
@@ -1611,13 +1696,16 @@ var MatchEngine = class {
         this.boardPlayers(),
         this.order,
         this.pos,
-        this.trophies,
+        this.marks(),
         this.busy,
         this.dif,
         this.hands[w],
         this.mods.portals,
-        (p, tile) => this.noEnergy(p, tile)
+        (p, tile) => this.noEnergy(p, tile),
+        this.mods.bigboard
       );
+      if (this.mods.soccer && !this.holder) to = argmin(legal, (k) => hexDist(k, this.ballAt));
+      else if (this.mods.soccer) to = this.blockTile(w, legal) ?? to;
       const tg = this.order.find((q) => q !== w && this.pos[q] === to);
       if (tg) {
         while (this.drawing[tg] && !this.busy[w] && !this.busy[tg]) await this.sleep(100, g);
@@ -1625,15 +1713,17 @@ var MatchEngine = class {
       if (this.busy[w] || this.over) return;
     }
     await this.waitSwap(w, g);
-    legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
+    legal = getLegalMoves(w, range, this.boardPlayers(), this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
     if (!to || !legal.includes(to)) return;
     this.pos[w] = to;
+    if (this.mods.soccer && !this.holder && to === this.ballAt) this.holder = w;
     if (human) this.host.sound(w, "move");
     this.emit();
-    const goal = TILES[to]?.goal;
+    const goal = boardTiles(this.mods.bigboard)[to]?.goal;
     if (goal && goal === (this.matchPlayers[w].team === "B" ? 1 : 2)) {
       await this.sleep(340, g);
-      this.winGame(w);
+      if (this.mods.soccer) this.goalScored(w, g);
+      else this.winGame(w);
       return;
     }
     if (isRun) this.drawUp(w);
@@ -1676,10 +1766,15 @@ var MatchEngine = class {
     }
   }
   async botAct(w, g) {
+    if (this.holder === w) {
+      const goal = targetGoal(this.matchPlayers[w].team, this.mods.bigboard);
+      const mate = this.passTargets(w).find((t) => hexDist(this.pos[t.id], goal) <= hexDist(this.pos[w], goal) - 2)?.id;
+      if (mate) return this.pass(w, mate);
+    }
     const thr = this.foeHasThreat(w);
     const rc = firstOfType(this.hands[w], "run");
     const pr = Math.min(1, (thr ? 0.8 : this.trophies[w] >= 3 ? 0.7 : 0.3) * DIFFICULTY_CFG[this.levels[w]].run);
-    const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.trophies, this.busy, this.mods.portals);
+    const twoMoves = getLegalMoves(w, 2, this.boardPlayers(), this.order, this.pos, this.marks(), this.busy, this.mods.portals, this.mods.bigboard);
     if (rc && Math.random() < pr && twoMoves.length) {
       this.useCard(w, rc);
       for (const id of this.humanIds()) {
@@ -1697,10 +1792,10 @@ var MatchEngine = class {
   }
   /** What `p` is asking for. A CPU asks for whichever Challenge role it can't currently play. */
   wants(p) {
-    if (this.swaps[p]) return [];
+    if (this.swaps[p] || !this.canTrade()) return [];
     if (this.matchPlayers[p].human) return this.requests[p] || [];
     const has = (t) => (this.hands[p] || []).some((c) => c.t === t || c.t === "mid");
-    return ["atk", "def"].filter((t) => !has(t));
+    return ["atk", "def"].filter((t) => !has(t)).slice(0, MAX_REQUESTS);
   }
   /** May cards move between `a` and `b` this instant? */
   canSwap(a, b) {
@@ -1785,6 +1880,36 @@ var MatchEngine = class {
     });
   }
   /** Part way through a swap: holding six cards, or four. No flipping or moving until it's done, and a Challenge cancels it. */
+  canTrade() {
+    return this.mods.tradingIdx === 0 || this.mods.tradingIdx === 1 && this.breakLeft > 0;
+  }
+  /** Count a flip; every BREAK_EVERY of them a break opens once nobody is mid-action. */
+  countFlip(g) {
+    if (this.mods.tradingIdx !== 1 || this.breakDue || ++this.flips % BREAK_EVERY) return;
+    if (!this.order.some((p) => this.teammates(p).length)) return;
+    this.breakDue = true;
+    void this.runBreak(g).catch(() => {
+    });
+  }
+  async runBreak(g) {
+    while (this.order.some((p) => this.inAction[p] || this.busy[p] || this.drawing[p])) await this.sleep(50, g);
+    if (this.over) return;
+    this.breakDue = false;
+    this.breakLeft = BREAK_SECS;
+    this.cpuHelp();
+    while (this.breakLeft > 0 && !this.over) {
+      this.emit();
+      await this.sleep(1e3, g);
+      this.breakLeft--;
+    }
+    for (const p of Object.keys(this.swaps)) this.settleSwap(p);
+    this.requests = {};
+    this.emit();
+  }
+  /** Hold a turn that would start while a break is due or running. */
+  async waitBreak(g) {
+    while ((this.breakDue || this.breakLeft || this.kickLeft) && !this.over) await this.sleep(100, g);
+  }
   swapping(p) {
     return Boolean(this.swaps[p]) || Object.values(this.swaps).some((s) => s.toId === p);
   }
@@ -1794,101 +1919,6 @@ var MatchEngine = class {
   teammates(p) {
     const team = this.matchPlayers[p]?.team;
     return this.order.filter((q) => q !== p && this.matchPlayers[q].team === team);
-  }
-  async tradeFlow(w, mate, g) {
-    const offer = await this.pickTradeOfferPrompt(w);
-    if (!offer || !offer.length || this.busy[w] || this.over) return;
-    const offeredCard = offer[0];
-    if (!this.hands[w]?.includes(offeredCard) || !(this.hands[mate]?.length > 0)) return;
-    const out = [offeredCard];
-    if (!this.matchPlayers[mate].human) {
-      const mateThr = this.foeHasThreat(mate);
-      const giveCard = this.hands[mate].slice().sort((a, b) => cardScore(mateThr, a) - cardScore(mateThr, b))[0];
-      if (!giveCard) return;
-      const ov = cardScore(mateThr, offeredCard);
-      const gv = cardScore(mateThr, giveCard);
-      if (ov + 0.2 < gv) {
-        this.setPlayerMsg(w, "No deal", "Your teammate keeps their cards", "ch");
-        await this.sleep(1100, g);
-        return;
-      }
-      const confirm = await this.askDockPrompt(
-        w,
-        `${this.matchPlayers[mate].f} offers`,
-        "Accept this trade?",
-        "ch",
-        [
-          ["Decline", "decline"],
-          ["Accept", "accept"]
-        ],
-        { cards: [giveCard] }
-      );
-      if (this.busy[w] || this.over) return;
-      if (confirm !== "accept" || !this.hands[w].includes(offeredCard) || !this.hands[mate].includes(giveCard)) {
-        this.setPlayerMsg(w, "No deal", "Trade declined", "ch");
-        await this.sleep(950, g);
-        return;
-      }
-      this.hands[w] = this.hands[w].filter((c) => c !== offeredCard).concat(giveCard);
-      this.hands[mate] = this.hands[mate].filter((c) => c !== giveCard).concat(offeredCard);
-      this.host.sound(w, "trophy");
-      this.dockByPlayer[w] = { kind: "tradeResult", count: 1, received: [giveCard] };
-      this.emit();
-      await this.sleep(1300, g);
-      return;
-    }
-    if (this.busy[mate] || this.pace === "Live" && !this.idleByPlayer[mate]) {
-      this.setPlayerMsg(w, "Trade cancelled", `${this.matchPlayers[mate].f} is busy`, "ch");
-      await this.sleep(1e3, g);
-      return;
-    }
-    this.busy[mate] = true;
-    this.cancelPlayerPrompts(mate);
-    this.setPlayerMsg(w, "Offer sent", `Waiting for ${this.matchPlayers[mate].f}\u2026`, "ch", { cards: out });
-    try {
-      const resp = await this.askTradeRespondPrompt(mate, this.matchPlayers[w].f, out);
-      if (this.busy[w] || this.over) return;
-      if (!resp.accept || resp.cards.length !== 1) {
-        this.setPlayerMsg(w, "No deal", `${this.matchPlayers[mate].f} declined`, "ch");
-        await this.sleep(1e3, g);
-        return;
-      }
-      const giveCard = resp.cards[0];
-      if (!this.hands[mate].includes(giveCard) || !this.hands[w].includes(offeredCard)) {
-        this.setPlayerMsg(w, "Trade cancelled", "Cards are no longer available", "ch");
-        await this.sleep(950, g);
-        return;
-      }
-      this.setPlayerMsg(mate, "Offer sent", `Waiting for ${this.matchPlayers[w].f}\u2026`, "ch", { cards: [giveCard] });
-      const confirm = await this.askDockPrompt(
-        w,
-        `${this.matchPlayers[mate].f} offers`,
-        "Accept this trade?",
-        "ch",
-        [
-          ["Decline", "decline"],
-          ["Accept", "accept"]
-        ],
-        { cards: [giveCard] }
-      );
-      if (this.busy[w] || this.over) return;
-      if (confirm !== "accept" || !this.hands[w].includes(offeredCard) || !this.hands[mate].includes(giveCard)) {
-        this.setPlayerMsg(w, "No deal", "You declined the trade", "ch");
-        this.setPlayerMsg(mate, "No deal", `${this.matchPlayers[w].f} declined`, "ch");
-        await this.sleep(1e3, g);
-        return;
-      }
-      this.hands[w] = this.hands[w].filter((c) => c !== offeredCard).concat(giveCard);
-      this.hands[mate] = this.hands[mate].filter((c) => c !== giveCard).concat(offeredCard);
-      this.host.sound(w, "trophy");
-      this.host.sound(mate, "trophy");
-      this.dockByPlayer[w] = { kind: "tradeResult", count: 1, received: [giveCard] };
-      this.dockByPlayer[mate] = { kind: "tradeResult", count: 1, received: [offeredCard] };
-      this.emit();
-      await this.sleep(1300, g);
-    } finally {
-      this.busy[mate] = false;
-    }
   }
   /** The Run card a player chose to play (or their first one), removed from their hand. */
   takeRunCard(w) {
@@ -1930,7 +1960,7 @@ var MatchEngine = class {
       let action = "";
       for (; ; ) {
         const hr = firstOfType(this.hands[w], "run");
-        const opts = [["Flip coin", "f"]];
+        const opts = this.flipButtons();
         for (const id of this.humanIds()) {
           if (id !== w) this.dockByPlayer[id] = { kind: "message", big: `${this.matchPlayers[w].f}\u2019s turn`, sub: "" };
         }
@@ -1938,7 +1968,7 @@ var MatchEngine = class {
         action = await this.askDockPrompt(
           w,
           "Your move",
-          (hr ? "Flip coin, or tap a green Run card in hand for 1\u20132 spaces" : "Flip the coin") + (this.mods.equalizer ? ` \xB7 ${this.equalizerHint(w)}` : ""),
+          (this.mods.freedom ? hr ? "Choose, or tap a green Run card in hand for 1\u20132 spaces" : "Choose Run or Card" : hr ? "Flip coin, or tap a green Run card in hand for 1\u20132 spaces" : "Flip the coin") + (this.mods.equalizer ? ` \xB7 ${this.equalizerHint(w)}` : ""),
           "",
           opts
         );
@@ -1949,19 +1979,15 @@ var MatchEngine = class {
           }
           return;
         }
-        const mate = this.tradeReqByPlayer[w];
-        if (mate) {
-          delete this.tradeReqByPlayer[w];
-          await this.tradeFlow(w, mate, g);
-          continue;
-        }
         if (action !== "lock") break;
       }
+      await this.waitBreak(g);
+      if (action.startsWith("pass:")) return this.pass(w, action.slice(5));
       if (action === "r" && this.takeRunCard(w)) {
         await this.moveFlow(w, 2, true, g);
         return;
       }
-      const out = await this.spinCoin(w, g);
+      const out = await this.spinCoin(w, g, action);
       await this.sleep(260, g);
       if (out === "RUN") await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
@@ -1978,6 +2004,8 @@ var MatchEngine = class {
     let i = 0;
     try {
       while (!this.over && g === this.gid) {
+        while (this.kickTeam && this.matchPlayers[this.order[i % this.order.length]].team !== this.kickTeam) i += 1;
+        this.kickTeam = null;
         const w = this.order[i % this.order.length];
         await this.runTurn(w, g);
         if (!this.over && g === this.gid) this.drawUp(w);
@@ -1996,7 +2024,7 @@ var MatchEngine = class {
     } catch {
     }
   }
-  /** Pull a player off the "Flip coin" prompt so their loop can notice a block or a Subs window. */
+  /** Pull a player off the "Flip coin" prompt so their loop can notice a block. */
   interruptIdle(id) {
     const pd = this.pendingDock[id];
     if (pd && this.idleByPlayer[id]) {
@@ -2005,252 +2033,6 @@ var MatchEngine = class {
       this.idleByPlayer[id] = false;
       pd.cancel();
     }
-  }
-  // ───────────────────────── Subs ─────────────────────────
-  subsActive() {
-    return this.mods.subs && this.pace === "Live";
-  }
-  /** Teammate pairs that include at least one human (CPU-only pairs have nothing to swap). */
-  subsComputePairs() {
-    const pairs = [];
-    for (const team of ["B", "T"]) {
-      const ids = this.order.filter((id) => this.matchPlayers[id]?.team === team);
-      if (ids.length === 2 && (this.matchPlayers[ids[0]].human || this.matchPlayers[ids[1]].human)) {
-        pairs.push([ids[0], ids[1]]);
-      }
-    }
-    return pairs;
-  }
-  subsMateOf(id) {
-    for (const [a, b] of this.subsPairs) {
-      if (a === id) return b;
-      if (b === id) return a;
-    }
-    return null;
-  }
-  /** Count a coin flip towards the next Subs window. */
-  recordRoll(g) {
-    if (!this.subsActive()) return;
-    this.rollCount++;
-    if (this.rollCount % SUBS_EVERY[this.mods.subsEveryIdx] !== 0) return;
-    if (this.subsOn || !this.subsComputePairs().length) return;
-    this.subsDue = true;
-    this.launchSubs(g);
-  }
-  /** Wait for a quiet moment (nobody mid-action or in a challenge), then open the window. */
-  launchSubs(g) {
-    if (this.subsLauncher) return;
-    this.subsLauncher = true;
-    void (async () => {
-      try {
-        while (this.subsDue && !this.over && g === this.gid) {
-          const quiet = this.order.every((id) => !this.inAction[id] && !this.busy[id] && !this.drawing[id]);
-          if (quiet) {
-            await this.runSubsWindow(g);
-            break;
-          }
-          await this.sleep(50, g);
-        }
-      } catch {
-      } finally {
-        this.subsLauncher = false;
-      }
-    })();
-  }
-  async runSubsWindow(g) {
-    const pairs = this.subsComputePairs();
-    this.subsDue = false;
-    if (!pairs.length) return;
-    this.subsPairs = pairs;
-    this.subsOn = true;
-    this.subsWindowId++;
-    this.subsTotalMs = SUBS_SECS[this.mods.subsSecsIdx] * 1e3;
-    this.subsLeftMs = this.subsTotalMs;
-    this.subsOffer = {};
-    this.subsWant = {};
-    this.subsReady = {};
-    this.subsNote = {};
-    const inPair = new Set(pairs.flat());
-    for (const id of this.order) {
-      this.interruptIdle(id);
-      if (!this.matchPlayers[id].human) continue;
-      this.dockByPlayer[id] = inPair.has(id) ? { kind: "message", big: "Subs", sub: `Swap cards with ${this.matchPlayers[this.subsMateOf(id)].f}`, tone: "card" } : {
-        kind: "message",
-        big: "Subs",
-        sub: "Teammates are swapping\u2026",
-        tone: "ch",
-        timerMs: this.subsTotalMs,
-        timerKey: `subs${this.subsWindowId}`
-      };
-      this.host.sound(id, "beepHigh");
-    }
-    this.emit();
-    for (const [a, b] of pairs) {
-      if (!this.matchPlayers[a].human) void this.runSubsBot(a, b, g);
-      else if (!this.matchPlayers[b].human) void this.runSubsBot(b, a, g);
-    }
-    try {
-      while (this.subsLeftMs > 0 && !this.over && g === this.gid) {
-        await this.sleep(250, g);
-        this.subsLeftMs = Math.max(0, this.subsLeftMs - 250);
-        if (this.subsLeftMs % 1e3 === 0) this.emit();
-      }
-    } catch {
-    }
-    this.endSubs(g);
-  }
-  endSubs(g) {
-    if (g !== this.gid) return;
-    this.subsOn = false;
-    this.subsPairs = [];
-    this.subsOffer = {};
-    this.subsWant = {};
-    this.subsReady = {};
-    this.subsNote = {};
-    this.emit();
-  }
-  /** Keep the loops of everyone not swapping parked until the window closes. */
-  async waitSubs(w, g) {
-    let shown = false;
-    while ((this.subsDue || this.subsOn) && !this.over) {
-      if (!shown && this.subsDue && !this.subsOn && this.matchPlayers[w].human) {
-        shown = true;
-        this.dockByPlayer[w] = { kind: "message", big: "Subs", sub: "Starting\u2026", tone: "card" };
-        this.emit();
-      }
-      await this.sleep(100, g);
-    }
-  }
-  subsViewFor(id) {
-    if (!this.subsOn) return null;
-    const mate = this.subsMateOf(id);
-    if (!mate) return null;
-    const myOffer = this.subsOffer[id] || [];
-    const mateOffer = this.subsOffer[mate] || [];
-    return {
-      windowId: this.subsWindowId,
-      leftMs: this.subsLeftMs,
-      totalMs: this.subsTotalMs,
-      mateId: mate,
-      mateName: this.matchPlayers[mate].f,
-      mateHand: this.hands[mate] || [],
-      myOffer,
-      mateOffer,
-      myWant: this.subsWant[id] || [],
-      mateWant: this.subsWant[mate] || [],
-      ready: !!this.subsReady[id],
-      mateReady: !!this.subsReady[mate],
-      canReady: myOffer.length > 0 && myOffer.length === mateOffer.length,
-      note: this.subsNote[id] || void 0
-    };
-  }
-  /** Keep only distinct ids that really are in this hand. Returns null if any id isn't. */
-  subsCleanIds(ids, hand) {
-    const out = [];
-    for (const id of ids) {
-      if (out.includes(id)) continue;
-      if (!hand.some((c) => c.id === id)) return null;
-      out.push(id);
-    }
-    return out;
-  }
-  subsSetOffer(id, ids) {
-    if (!this.subsOn) return;
-    const mate = this.subsMateOf(id);
-    if (!mate) return;
-    const clean = this.subsCleanIds(ids, this.hands[id] || []);
-    if (!clean) return;
-    this.subsOffer[id] = clean;
-    this.subsReady[id] = false;
-    this.subsReady[mate] = false;
-    this.subsNote[mate] = "";
-    this.emit();
-  }
-  subsSetWant(id, ids) {
-    if (!this.subsOn) return;
-    const mate = this.subsMateOf(id);
-    if (!mate) return;
-    const clean = this.subsCleanIds(ids, this.hands[mate] || []);
-    if (!clean) return;
-    this.subsWant[id] = clean;
-    this.emit();
-  }
-  subsSetReady(id, ready) {
-    if (!this.subsOn) return;
-    const mate = this.subsMateOf(id);
-    if (!mate) return;
-    if (!ready) {
-      this.subsReady[id] = false;
-      this.emit();
-      return;
-    }
-    const mine = this.subsOffer[id] || [];
-    const theirs = this.subsOffer[mate] || [];
-    if (mine.length === 0 || mine.length !== theirs.length) return;
-    this.subsReady[id] = true;
-    if (this.subsReady[mate]) this.subsSwap(id, mate);
-    else this.emit();
-  }
-  subsSwap(a, b) {
-    const aIds = this.subsOffer[a] || [];
-    const bIds = this.subsOffer[b] || [];
-    const aCards = (this.hands[a] || []).filter((c) => aIds.includes(c.id));
-    const bCards = (this.hands[b] || []).filter((c) => bIds.includes(c.id));
-    if (!aCards.length || aCards.length !== bCards.length || aCards.length !== aIds.length || bCards.length !== bIds.length) return;
-    this.hands[a] = (this.hands[a] || []).filter((c) => !aCards.includes(c)).concat(bCards);
-    this.hands[b] = (this.hands[b] || []).filter((c) => !bCards.includes(c)).concat(aCards);
-    for (const id of [a, b]) {
-      this.subsOffer[id] = [];
-      this.subsWant[id] = [];
-      this.subsReady[id] = false;
-      this.subsNote[id] = "";
-      if (this.matchPlayers[id].human) {
-        this.host.sound(id, "trophy");
-        this.host.toast(id, `Swapped ${aCards.length} card${aCards.length > 1 ? "s" : ""}`);
-      }
-    }
-    this.emit();
-  }
-  /** A CPU teammate: answers the human's offer with the same number of cards, favouring ones they marked. */
-  async runSubsBot(bot, human, g) {
-    try {
-      while (this.subsOn && !this.over && g === this.gid) {
-        await this.sleep(400, g);
-        if (!this.subsOn) break;
-        this.subsBotThink(bot, human);
-      }
-    } catch {
-    }
-  }
-  subsBotThink(bot, human) {
-    const theirIds = this.subsOffer[human] || [];
-    const mine = this.subsOffer[bot] || [];
-    const hand = this.hands[bot] || [];
-    if (theirIds.length === 0) {
-      if (mine.length) this.subsSetOffer(bot, []);
-      return;
-    }
-    const n = Math.min(theirIds.length, hand.length);
-    const thr = this.foeHasThreat(bot);
-    const theirCards = (this.hands[human] || []).filter((c) => theirIds.includes(c.id));
-    const wanted = hand.filter((c) => (this.subsWant[human] || []).includes(c.id));
-    const rest = hand.filter((c) => !wanted.includes(c)).sort((x, y) => cardScore(thr, x) - cardScore(thr, y));
-    const give = [...wanted, ...rest].slice(0, n);
-    const ov = theirCards.reduce((sum, c) => sum + cardScore(thr, c), 0);
-    const gv = give.reduce((sum, c) => sum + cardScore(thr, c), 0);
-    if (ov + 0.2 * n < gv) {
-      this.subsNote[human] = `${this.matchPlayers[bot].f} isn't interested`;
-      if (mine.length) this.subsSetOffer(bot, []);
-      else this.emit();
-      return;
-    }
-    const giveIds = give.map((c) => c.id);
-    const same = mine.length === giveIds.length && giveIds.every((id) => mine.includes(id));
-    if (!same) {
-      this.subsSetOffer(bot, giveIds);
-      return;
-    }
-    if (!this.subsReady[bot]) this.subsSetReady(bot, true);
   }
   /** Flop: track a player's streak of identical coin results; a long enough one blocks the other team. */
   recordFlop(w, out, g) {
@@ -2324,19 +2106,16 @@ var MatchEngine = class {
       await this.waitConnected(w, g);
       return;
     }
-    if (this.subsDue || this.subsOn) {
-      await this.waitSubs(w, g);
-      return;
-    }
     if ((this.blockMs[w] || 0) > 0) {
       await this.waitUnblocked(w, g);
       return;
     }
-    const opts = [["Flip coin", "f"]];
+    const opts = this.flipButtons();
     this.idleByPlayer[w] = true;
     const a = await this.askDockPrompt(w, this.equalizerHint(w), void 0, "", opts);
     this.idleByPlayer[w] = false;
     if (a === "offline") return;
+    await this.waitBreak(g);
     this.inAction[w] = true;
     try {
       await this.humanAct(w, g, a);
@@ -2346,17 +2125,15 @@ var MatchEngine = class {
   }
   /** What a human does after pressing a button on the idle prompt. True if they completed a normal turn. */
   async humanAct(w, g, a) {
-    const mate = this.tradeReqByPlayer[w];
-    if (mate) {
-      delete this.tradeReqByPlayer[w];
-      await this.tradeFlow(w, mate, g);
-      return false;
-    }
     if (a === "lock" || this.busy[w] || !this.matchPlayers[w].human) return false;
+    if (a.startsWith("pass:")) {
+      this.pass(w, a.slice(5));
+      return true;
+    }
     if (a === "r") {
       if (this.takeRunCard(w)) await this.moveFlow(w, 2, true, g);
     } else {
-      const out = await this.spinCoin(w, g);
+      const out = await this.spinCoin(w, g, a);
       if (this.busy[w] || this.over) return false;
       await this.sleep(200, g);
       if (this.busy[w] || this.over) return false;
@@ -2378,14 +2155,11 @@ var MatchEngine = class {
       await this.sleep(600, g);
       return;
     }
-    if (this.subsDue || this.subsOn) {
-      await this.waitSubs(w, g);
-      return;
-    }
     if ((this.blockMs[w] || 0) > 0) {
       await this.waitUnblocked(w, g);
       return;
     }
+    await this.waitBreak(g);
     this.inAction[w] = true;
     try {
       await this.botAct(w, g);
@@ -2412,24 +2186,22 @@ var MatchEngine = class {
     this.legalMovesByPlayer = {};
     this.pickModeByPlayer = {};
     this.idleByPlayer = {};
-    this.tradeReqByPlayer = {};
     this.runCardPickByPlayer = {};
     this.requests = {};
+    this.flips = 0;
+    this.holder = null;
+    this.ballAt = BALL_START;
+    this.kickTeam = null;
+    this.score = { B: 0, T: 0 };
+    this.kickLeft = 0;
+    this.breakDue = false;
+    this.breakLeft = 0;
     this.swaps = {};
     this.flopStreak = {};
     this.blockMs = {};
     this.blockLoops = /* @__PURE__ */ new Set();
     this.eqNext = {};
     this.finalDock = {};
-    this.rollCount = 0;
-    this.subsDue = false;
-    this.subsOn = false;
-    this.subsLauncher = false;
-    this.subsPairs = [];
-    this.subsOffer = {};
-    this.subsWant = {};
-    this.subsReady = {};
-    this.subsNote = {};
     this.inAction = {};
     const teamB = cfg.players.filter((s) => s.team === "B");
     const teamT = cfg.players.filter((s) => s.team === "T");
@@ -2448,8 +2220,8 @@ var MatchEngine = class {
     this.hands = {};
     this.trophies = {};
     const startPositions = {
-      B: teamB.length > 2 ? ["0,11", "6,11", "3,10"] : teamB.length > 1 ? ["0,11", "6,11"] : ["3,10"],
-      T: teamT.length > 2 ? ["0,1", "6,1", "3,2"] : teamT.length > 1 ? ["0,1", "6,1"] : ["3,2"]
+      B: startTiles("B", teamB.length, this.mods.bigboard),
+      T: startTiles("T", teamT.length, this.mods.bigboard)
     };
     const posIdx = { B: 0, T: 0 };
     for (const s of orderedSlots) {
@@ -2549,6 +2321,8 @@ function parseClientMessage(raw) {
       const mods = m.mods && typeof m.mods === "object" ? sanitizeModifiers(m.mods) : void 0;
       return { type: m.type, pace, dif, mods };
     }
+    case "game:pass":
+      return typeof m.toId === "string" && m.toId.length < 64 ? { type: "game:pass", toId: m.toId } : null;
     case "game:dockPick":
       return isStr(m.promptId) && isStr(m.value) ? { type: m.type, promptId: m.promptId, value: m.value } : null;
     case "game:tilePick":
@@ -2564,13 +2338,6 @@ function parseClientMessage(raw) {
     case "game:playRunCard":
       if (m.cardId !== void 0 && !Number.isInteger(m.cardId)) return null;
       return { type: m.type, ...m.cardId !== void 0 ? { cardId: m.cardId } : void 0 };
-    case "game:subsOffer":
-    case "game:subsWant":
-      return isCardIds(m.cardIds) ? { type: m.type, cardIds: m.cardIds } : null;
-    case "game:subsReady":
-      return typeof m.ready === "boolean" ? { type: m.type, ready: m.ready } : null;
-    case "game:tradeRespond":
-      return isStr(m.promptId) && typeof m.accept === "boolean" && isCardIds(m.cardIds) ? { type: m.type, promptId: m.promptId, accept: m.accept, cardIds: m.cardIds } : null;
     default:
       return null;
   }
@@ -3024,6 +2791,7 @@ var GameRoom = class {
         this.broadcastLobby();
         return;
       }
+      case "game:pass":
       case "game:dockPick":
       case "game:tilePick":
       case "game:cardPick":
@@ -3031,7 +2799,6 @@ var GameRoom = class {
       case "game:request":
       case "game:send":
       case "game:sendBack":
-      case "game:tradeRespond":
         if (this.started) this.engine.handle(playerId, msg);
         return;
     }

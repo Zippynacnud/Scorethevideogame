@@ -651,6 +651,16 @@ button {
   box-shadow: 0 1px 0 #5938d4;
 }
 
+.flip.pick-run {
+  background: #3fa85a;
+  box-shadow: 0 4px 0 #2b7a3f;
+}
+
+.flip.pick-card {
+  background: #e62e2e;
+  box-shadow: 0 4px 0 #a81f1f;
+}
+
 .flip.alt {
   background: #fff;
   color: #555 !important;
@@ -973,90 +983,10 @@ button {
   border-top: 1px solid rgba(255, 255, 255, 0.2);
 }
 
-.rv .cs,
-.rv-trade .cs {
+.rv .cs {
   display: flex;
   gap: 4px;
   justify-content: center;
-}
-
-.rv-trade {
-  display: flex;
-  justify-content: center;
-}
-
-.trade-dock {
-  --td-h: clamp(54px, 14.5dvh, 88px);
-  display: flex;
-  align-items: center;
-  gap: clamp(8px, 2.4vw, 14px);
-  width: 100%;
-  height: 100%;
-  padding: 0 2px;
-}
-
-.trade-dock-cards {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex: none;
-}
-
-.trade-dock .cd.sm {
-  width: calc(var(--td-h) * 0.718);
-  height: var(--td-h);
-  border-radius: 6px;
-}
-
-.trade-dock .cd.sm .ic {
-  top: 2px;
-  left: 2px;
-  width: calc(var(--td-h) * 0.16);
-  height: calc(var(--td-h) * 0.22);
-}
-
-.trade-dock .cd.sm .ic.b {
-  top: auto;
-  left: auto;
-  bottom: 2px;
-  right: 2px;
-}
-
-.trade-dock .cd.sm .n {
-  font-size: calc(var(--td-h) * 0.36);
-}
-
-.trade-dock .cd.sm.wide .n {
-  font-size: calc(var(--td-h) * 0.3);
-}
-
-.trade-dock-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: left;
-}
-
-.trade-dock-body .big {
-  font-size: clamp(14px, min(4.5vw, 3.2dvh), 22px);
-  line-height: 1.1;
-}
-
-.trade-dock-body .sub {
-  margin-top: 2px;
-}
-
-.trade-dock-body .row-btns {
-  margin-top: clamp(4px, 0.9dvh, 7px);
-}
-
-.trade-dock-body .row-btns .flip {
-  min-height: clamp(30px, 6.4dvh, 42px);
-  font-size: clamp(12px, min(3.5vw, 2.6dvh), 16px);
-  padding: 4px 10px;
 }
 
 .rv .cd.sm {
@@ -1483,19 +1413,6 @@ button {
 
   .game-shell .rv .t {
     font-size: clamp(15px, 5dvh, 24px);
-  }
-
-  .game-shell .trade-dock {
-    --td-h: clamp(54px, 21dvh, 94px);
-  }
-
-  .game-shell .trade-dock-body .big {
-    font-size: clamp(14px, min(2.6vw, 4.4dvh), 22px);
-  }
-
-  .game-shell .trade-dock-body .row-btns .flip {
-    min-height: clamp(30px, 9.5dvh, 44px);
-    font-size: clamp(12px, min(2.1vw, 3.6dvh), 16px);
   }
 
   .game-shell .big {
@@ -1972,126 +1889,7 @@ button {
   box-shadow: 0 0 0 2px #f5b301, 0 2px 6px rgba(40, 50, 80, 0.18);
 }
 
-.subs-panel {
-  grid-area: board;
-  position: relative;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 0;
-  padding: 6px;
-  pointer-events: none;
-}
-
-.subs-card {
-  pointer-events: auto;
-  width: 100%;
-  max-width: 360px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 18px;
-  border: 2px solid var(--line);
-  background: color-mix(in srgb, var(--panel) 93%, transparent);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  transition: opacity 0.12s;
-}
-
-.subs-panel.peek .subs-card {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.subs-head {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  font-weight: 800;
-  font-size: 16px;
-  color: var(--ink);
-}
-
-.subs-bar {
-  width: 100%;
-  height: 6px;
-  border-radius: 99px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.subs-bar > i {
-  display: block;
-  height: 100%;
-  background: var(--green);
-  transition: width 0.1s linear;
-}
-
-.subs-label,
-.subs-line {
-  font-size: 12px;
-  font-weight: 800;
-  text-align: center;
-  color: var(--ink2);
-}
-
-.subs-hint {
-  min-height: 2.6em;
-}
-
-.subs-mate {
-  display: flex;
-  gap: 6px;
-  justify-content: center;
-  padding-top: 6px;
-}
-
-.subs-mate .cd.sel {
-  transform: translateY(-6px);
-}
-
-.subs-ready {
-  width: 100%;
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.subs-peek {
-  pointer-events: auto;
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 4px 10px;
-  font-size: 11px;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
 /* Keep the Subs panel inside the board area on short screens */
-.subs-card {
-  max-height: 100%;
-  overflow-y: auto;
-}
-
-@media (max-height: 720px) {
-  .subs-card {
-    gap: 5px;
-    padding: 8px 10px;
-  }
-
-  .subs-hint {
-    min-height: 0;
-  }
-
-  .subs-ready {
-    min-height: 38px;
-    font-size: 15px;
-  }
-}
 
 /* Portals: a hop vanishes and reappears at the twin tile instead of sliding across the board */
 .pc.warp {
@@ -2146,8 +1944,12 @@ button {
 .team-btn { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 2px solid currentColor; background: none; color: inherit; font: inherit; font-weight: 800; }
 .team-btn.send, .team-btn[aria-pressed='true'] { background: #7c5cff; border-color: #7c5cff; color: #fff; }
 .team-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 20; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 10px; border-radius: 16px; background: #fff; color: #333; box-shadow: 0 6px 24px rgb(0 0 0 / 0.25); }
-.need { flex-basis: 100%; text-align: center; font-style: normal; font-size: 11px; font-weight: 800; color: #7c5cff; }
-.side-strip .chip:has(.need) { flex-wrap: wrap; justify-content: center; }
+/* Request marks float over the name's corner and the bars keep one height, so the board never resizes for them. */
+.side-strip .chip { position: relative; }
+.need { position: absolute; right: 0; bottom: calc(100% - 8px); z-index: 5; pointer-events: none; white-space: nowrap; font-style: normal; font-size: 11px; font-weight: 800; color: #7c5cff; }
+.need .card-ico { width: 18px; height: 22px; padding: 2px; }
+.team-bar { min-height: 34px; }
+.team-bar > .team-btn { height: 34px; padding-block: 0; }
 
 /* Request icons sit on a white tile so they read in light and dark, selected or not. */
 .card-ico { display: inline-block; box-sizing: border-box; width: 22px; height: 26px; padding: 3px; margin: 0 2px; vertical-align: middle; object-fit: contain; background: #fff; border: 1px solid #ccc; border-radius: 5px; }

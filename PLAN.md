@@ -1,6 +1,6 @@
 # Score: plan for Dread, 3-player teams and Big Board
 
-Status: built: Dread, tile limit and send-back, 3-player teams offline and online, card requests (a Challenge cancels an open swap), and the new main menu with a shared setup screen, per-CPU levels and solo names (December 23, 2026). Card requests replace both trading and Subs, so the three-way Subs sections below no longer apply. Next: Big Board, then phone layout and How to Play. Later cleanup: remove the unreachable old trade and Subs code.
+Status: built: Dread, tile limit and send-back, 3-player teams offline and online, card requests (a Challenge cancels an open swap), and the new main menu with a shared setup screen, per-CPU levels and solo names (December 23, 2026). Card requests replace both trading and Subs; CPUs and players request one card type at a time. Big Board built (December 23, 2026), not yet playtested. Next: phone layout and How to Play. The old trade and Subs code and the unused MultiplayerGame screen are removed.
 
 ## Project notes (read first in a new chat)
 
@@ -30,13 +30,8 @@ Energy cards can't be played in a Challenge by whoever is in enemy territory, at
 - New formats: 3v1, 3v2, 3v3, 2v3, 1v3. No handicap for the smaller side.
 - Start: both back corners plus the tile in front of your goal.
 - Each player still needs 3 trophies.
-- Regular trade: pick which teammate to ask.
 - Each team keeps its half of the deck. Turns alternate between teams where possible.
 - Online rooms go from 4 to 6 players.
-
-### Subs with three
-
-All three teammates trade at once. Hands stay at 5.
 
 ### Tile limit and losing a Challenge (all games)
 
@@ -63,12 +58,21 @@ None of these starts a Challenge.
 3. **3-player teams offline**, including CPUs.
 4. **6-player online rooms.**
 5. **Big Board.** Likely the biggest job: the board is currently one fixed shape, and each match will need its own.
-6. **Three-way Subs.**
-7. **Phone layout and How to Play updates.**
-
-Don't publish 3-player teams with Subs until step 6 is done (turn Subs off for them until then).
+6. **Phone layout and How to Play updates.**
 
 ## Still to decide
 
 - Big Board color layout, which also sets where Dread applies. Review a picture before step 5.
 - How a three-way Subs swap picks who receives each card. Decide before step 6.
+
+## Freedom (modifier, built)
+
+Every flip is a choice of Run or Card, with no limit. Turns off Blitz, Scout, Equalizer and Flop. CPUs draw when they lack Attack (sometimes Defense), and always run with 3 trophies.
+
+## Trading (modifier, built)
+
+Whenever (default), every 30 flips, or off. Breaks last 30 seconds with no Ready button, then unanswered swaps and requests are cleared.
+
+## Soccer mode (built, first version)
+
+Classic or Soccer on the setup screen. Ball starts on the center tile; landing on it picks it up; a Challenge winner takes it; first to 3 goals. Passing: straight line (Portals wrap it across the sides), only opponents block, uses the turn, no cost. A red-carded carrier drops the ball on that tile. In Turns the scored-on team goes next. CPUs block passing lines. Not yet: How to Play.
