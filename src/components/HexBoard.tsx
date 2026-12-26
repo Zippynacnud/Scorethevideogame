@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DX, DY, R, TILE_COLORS, boardTiles, hexPoints, portalTiles, portalTwin, tileCenter } from '../game/board';
 import { fx } from '../game/sound';
 import type { PlayerMeta, Team } from '../game/types';
+import { TrophyRow } from './TrophyRow';
 
 interface HexBoardProps {
   order: string[];
@@ -19,6 +20,8 @@ interface HexBoardProps {
   ball?: string;
   passTargets?: { id: string; path: string[] }[];
   onPass?: (toId: string) => void;
+  /** Soccer: team goal trophies shown inside the board tile corners (opponent top-left, mine bottom-right). */
+  soccerTrophies?: { opp: number; mine: number };
 }
 
 /** Tiles and tokens are drawn offset by this much from a tile's stored centre; anything centred on a tile must match. */
@@ -93,6 +96,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
   ball,
   passTargets = [],
   onPass,
+  soccerTrophies,
 }) => {
   const geo = GEOMETRY[big ? 'big' : 'normal'][myTeam === 'T' ? 'mirror' : 'normal'];
   const legal = useMemo(() => new Set(legalMoves), [legalMoves]);
@@ -137,6 +141,16 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
 
   return (
     <div className="boardwrap">
+      {soccerTrophies && (
+        <>
+          <div className="board-trophies top-left">
+            <TrophyRow count={soccerTrophies.opp} ariaLabel={`Opponent team: ${soccerTrophies.opp} of 3 trophies`} />
+          </div>
+          <div className="board-trophies bottom-right">
+            <TrophyRow count={soccerTrophies.mine} ariaLabel={`Your team: ${soccerTrophies.mine} of 3 trophies`} />
+          </div>
+        </>
+      )}
       <svg
         id="board"
         role="group"

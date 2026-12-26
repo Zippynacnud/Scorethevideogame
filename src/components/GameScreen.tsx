@@ -138,6 +138,11 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const myTeam = self.myTeam;
   const oppTeam: Team = myTeam === 'B' ? 'T' : 'B';
   const isHost = self.myId === match.hostId;
+  const isSoccer = Boolean(match.soccer);
+  const teamScore = (team: Team) => {
+    const id = match.order.find((pid) => match.players[pid]?.team === team);
+    return id ? Math.min(3, match.trophies[id] || 0) : 0;
+  };
 
   // Build DockView combining server state + local interactive pick buttons
   const dockView: DockView = useMemo(() => {
@@ -240,18 +245,18 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           const displayName = isMe && (p.n === 'Player' || !p.n) ? 'You' : p.n;
           const isOffline = Boolean(p.human && !p.connected);
           const trophyCount = match.trophies[id] || 0;
-          const hasThree = !isOffline && trophyCount >= 3;
+          const hasThree = !isSoccer && !isOffline && trophyCount >= 3;
           return (
             <span key={id} className="chip">
               <span
-                className={`nm${fl ? ' go' : ''}${isOffline ? ' offline' : ''}${hasThree ? ' rainbow' : ''}`}
-                style={fl && fl.color ? { background: fl.color, borderColor: fl.color } : undefined}
+                className={`nm${fl?.color ? ' go' : ''}${isOffline ? ' offline' : ''}${hasThree ? ' rainbow' : ''}`}
+                style={fl?.color ? { background: fl.color, borderColor: fl.color } : undefined}
               >
                 <i className="dot" style={{ background: isOffline ? '#848c9c' : p.color }} />
-                <span>{fl?.label || displayName}</span>
-                {isOffline && !fl?.label && <em className="nm-off">Off</em>}
+                <span className="nm-text">{displayName}</span>
+                {isOffline && <em className="nm-off">Off</em>}
+                {!isSoccer && <TrophyRow count={trophyCount} />}
               </span>
-              <TrophyRow count={trophyCount} />
             </span>
           );
         })}
@@ -304,6 +309,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           ball={match.soccer?.tile}
           passTargets={self.passTargets}
           onPass={(toId) => onSend({ type: 'game:pass', toId })}
+          soccerTrophies={isSoccer ? { opp: teamScore(oppTeam), mine: teamScore(myTeam) } : undefined}
         />
 
 

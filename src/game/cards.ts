@@ -6,9 +6,9 @@ export function rankLabel(c: Card): string {
   return RK[c.r] || String(c.r);
 }
 
-export function mkDeck(): Card[] {
+export function mkDeck(idOffset = 0): Card[] {
   const d: Card[] = [];
-  let id = 0;
+  let id = idOffset;
   const add = (t: Card['t'], r: number) => d.push({ id: id++, t, r });
   for (let k = 0; k < 2; k++) {
     for (let r = 1; r <= 13; r++) {

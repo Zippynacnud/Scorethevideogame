@@ -109,6 +109,7 @@ function badge(key: ModKey, m: Modifiers, soon: boolean, turnsOnly: boolean): st
 export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, readOnly = false, live = true, onClose }) => {
   useBackLayer(true, onClose);
   const [page, setPage] = useState(0);
+  const [dir, setDir] = useState<'next' | 'prev'>('next');
   const pages = Math.ceil(MOD_DEFS.length / PER_PAGE);
   const editable = !readOnly && !!onChange;
   const visible = MOD_DEFS.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
@@ -116,7 +117,7 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
 
   return (
     <div
-      className="sheet"
+      className="sheet sheet-center"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -127,7 +128,7 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
           {editable ? 'Tap a card to turn a rule twist on or off.' : 'Set by the host. These apply to the whole room.'}
         </p>
 
-        <div className="mods-grid">
+        <div key={page} className={`mods-grid page-slide-${dir}`}>
           {visible.map((d) => {
             const Icon = ICONS[d.key];
             const soon = !IMPLEMENTED.has(d.key);
@@ -185,6 +186,7 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
               disabled={page === 0}
               onClick={() => {
                 fx.tap();
+                setDir('prev');
                 setPage(page - 1);
               }}
             >
@@ -200,6 +202,7 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
               disabled={page >= pages - 1}
               onClick={() => {
                 fx.tap();
+                setDir('next');
                 setPage(page + 1);
               }}
             >

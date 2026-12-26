@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 
 interface TrophyRowProps {
   count: number;
+  ariaLabel?: string;
 }
 
 export const TrophyIcon: React.FC<{ earned: boolean; size?: number }> = ({ earned, size = 16 }) => (
@@ -39,7 +40,7 @@ export const TrophyIcon: React.FC<{ earned: boolean; size?: number }> = ({ earne
 
 const FLIP_MS = 850;
 
-export const TrophyRow: React.FC<TrophyRowProps> = ({ count }) => {
+export const TrophyRow: React.FC<TrophyRowProps> = ({ count, ariaLabel }) => {
   // Derive the "just earned" slot during render (not in an effect) so the very first painted
   // frame already carries the animation instead of flashing the finished state first.
   const [prevCount, setPrevCount] = useState(count);
@@ -56,7 +57,7 @@ export const TrophyRow: React.FC<TrophyRowProps> = ({ count }) => {
   }, [flippingIdx]);
 
   return (
-    <span className="tr" aria-label={`${count} of 3 trophies`}>
+    <span className="tr" aria-label={ariaLabel || `${count} of 3 trophies`}>
       {[0, 1, 2].map((i) => {
         const earned = i < count;
         const flip = flippingIdx === i;

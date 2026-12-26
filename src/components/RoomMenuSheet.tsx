@@ -34,7 +34,7 @@ export const RoomMenuSheet: React.FC<RoomMenuSheetProps> = ({
 
   return (
     <div
-      className="sheet"
+      className="sheet sheet-center"
       onClick={(e) => {
         if (e.target === e.currentTarget) onResume();
       }}

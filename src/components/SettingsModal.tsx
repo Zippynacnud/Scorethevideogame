@@ -46,7 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="sheet"
+      className="sheet sheet-center"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

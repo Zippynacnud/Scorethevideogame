@@ -156,6 +156,7 @@ export class MatchEngine {
   private busy: Record<string, boolean> = {};
   private drawing: Record<string, boolean> = {};
   private piles!: Piles;
+  private deckEpoch = 0;
   private spinSeq = 0;
   private promptSeq = 0;
 
@@ -376,11 +377,30 @@ export class MatchEngine {
   }
 
   private goalScored(w: string, g: number) {
+    if (this.over || g !== this.gid || this.kickLeft > 0) return;
     const team = this.matchPlayers[w].team;
     const mine = this.order.filter((p) => this.matchPlayers[p].team === team);
     this.score[team]++;
     for (const p of mine) this.trophies[p] = this.score[team];
     if (this.score[team] >= 3) return this.winGame(w);
+
+    // Bump gid to cancel every in-flight challenge, move, coin spin, card draw, and block loop.
+    this.gid += 1;
+    const ng = this.gid;
+    this.cancelAllPrompts();
+    this.busy = {};
+    this.drawing = {};
+    this.inAction = {};
+    this.idleByPlayer = {};
+    this.runCardPickByPlayer = {};
+    this.legalMovesByPlayer = {};
+    this.tilePromptIdByPlayer = {};
+    this.pickModeByPlayer = {};
+    this.dockByPlayer = {};
+    this.flopStreak = {};
+    this.blockMs = {};
+    this.blockLoops = new Set();
+
     this.holder = null;
     this.ballAt = BALL_START;
     for (const t of ['B', 'T'] as Team[]) {
@@ -388,27 +408,48 @@ export class MatchEngine {
       const spots = startTiles(t, side.length, this.mods.bigboard);
       side.forEach((p, i) => (this.pos[p] = spots[i]));
     }
+    this.dealFreshHands();
+
     this.kickTeam = team === 'B' ? 'T' : 'B';
+    const firstKick = this.order.find((p) => this.matchPlayers[p].team === this.kickTeam);
+    if (firstKick) this.turnPlayerId = firstKick;
     this.kickLeft = 3;
-    // Cancel any open Run moves and idle prompts so nobody can move off kickoff before the countdown ends.
-    for (const p of this.order) {
-      if (this.pendingTile[p]) {
-        this.clearPromptFallback(p);
-        this.pendingTile[p]!.cancel();
-        this.pendingTile[p] = null;
-        this.legalMovesByPlayer[p] = [];
-        this.tilePromptIdByPlayer[p] = undefined;
-      }
-      this.interruptIdle(p);
-    }
+
     void (async () => {
-      while (this.kickLeft > 0 && !this.over) {
+      try {
+        while (this.kickLeft > 0 && !this.over && ng === this.gid) {
+          this.emit();
+          await this.sleep(1000, ng);
+          this.kickLeft--;
+        }
+        if (this.over || ng !== this.gid) return;
         this.emit();
-        await this.sleep(1000, g);
-        this.kickLeft--;
+        if (this.pace === 'Live') {
+          for (const id of this.order) this.runLiveLoop(ng, id);
+        } else {
+          this.runTurnLoop(ng);
+        }
+      } catch {
+        // stale kickoff exited
       }
-      this.emit();
-    })().catch(() => {});
+    })();
+  }
+
+  private dealFreshHands() {
+    const teamBCount = this.order.filter((p) => this.matchPlayers[p].team === 'B').length;
+    const teamTCount = this.order.filter((p) => this.matchPlayers[p].team === 'T').length;
+    const split = teamBCount > 1 || teamTCount > 1;
+    this.piles = new Piles(split, shuffle(mkDeck(this.deckEpoch++ * 1000)), () => {
+      for (const id of this.humanIds()) this.host.toast(id, 'Halftime · discards reshuffled');
+    });
+    for (const id of this.order) {
+      this.hands[id] = [];
+      while (this.hands[id].length < 5) {
+        const c = this.drawCard(id);
+        if (!c) break;
+        this.hands[id].push(c);
+      }
+    }
   }
 
   private dockFor(id: string): ServerDockView {
@@ -429,7 +470,7 @@ export class MatchEngine {
       passTargets: !blocked && this.canPassNow(id) ? this.passTargets(id) : [],
       tilePromptId: blocked ? undefined : this.tilePromptIdByPlayer[id],
       dock: this.dockFor(id),
-      pickMode: this.over ? null : this.pickModeByPlayer[id] || null,
+      pickMode: blocked ? null : this.pickModeByPlayer[id] || null,
       idle: blocked ? false : !!this.idleByPlayer[id],
     };
   }
@@ -452,7 +493,7 @@ export class MatchEngine {
 
   /** Player input (game:* messages). Callers must already have validated the payload shape. */
   handle(playerId: string, msg: ClientMessage) {
-    if (this.kickLeft > 0 && msg.type !== 'game:cardPick') return;
+    if (this.kickLeft > 0) return;
     switch (msg.type) {
       case 'game:pass': {
         const p = this.pendingDock[playerId];
@@ -643,7 +684,13 @@ export class MatchEngine {
   }
 
   private cancelAllPrompts() {
-    for (const id of Object.keys(this.pendingDock)) this.cancelPlayerPrompts(id);
+    const ids = new Set([
+      ...this.order,
+      ...Object.keys(this.pendingDock),
+      ...Object.keys(this.pendingTile),
+      ...Object.keys(this.pendingCard),
+    ]);
+    for (const id of ids) this.cancelPlayerPrompts(id);
   }
 
   private sleep(ms: number, g: number): Promise<void> {
@@ -920,7 +967,7 @@ export class MatchEngine {
     for (let i = 0; i < steps.length; i++) {
       const waitMs = i === 0 ? 25 : Math.round((steps[i] - steps[i - 1]) * rollMs);
       await this.sleep(waitMs, g);
-      if (this.busy[w] || this.over) break;
+      if (g !== this.gid || this.busy[w] || this.over) break;
       for (const id of this.humanIds()) {
         if (id !== w) this.host.chipFlash(id, { playerId: w, color: cols[i % 4], durationMs: 140 });
       }
@@ -928,6 +975,7 @@ export class MatchEngine {
 
     const remaining = Math.max(50, Math.round((1 - steps[steps.length - 1]) * rollMs));
     await this.sleep(remaining, g);
+    if (g !== this.gid || this.over) return out;
 
     const endColor = out === 'RUN' ? '#5ec164' : '#ff3131';
     for (const id of this.humanIds()) {
@@ -1022,18 +1070,20 @@ export class MatchEngine {
       await this.sleep(ctx.humans.length ? 850 : 550, g);
 
       if ((await this.challengeReactions(ctx)) === 'kamikaze') return;
-      // If someone scored while this challenge was unfolding, the game is over: stop here, award nothing.
-      if (this.over) return;
+      // If someone scored (or a goal reset kicked in) while this challenge was unfolding, stop here.
+      if (g !== this.gid || this.over) return;
       const sel = await this.challengePicks(ctx);
-      if (this.over) return;
+      if (g !== this.gid || this.over) return;
       let winner = await this.challengeCompare(ctx, sel);
-      if (this.over) return;
+      if (g !== this.gid || this.over) return;
       if (!winner) winner = await this.challengeTieBreak(ctx);
-      if (this.over) return;
+      if (g !== this.gid || this.over) return;
       await this.challengeAward(ctx, winner);
     } finally {
-      this.busy[att] = false;
-      this.busy[def] = false;
+      if (g === this.gid) {
+        this.busy[att] = false;
+        this.busy[def] = false;
+      }
     }
   }
 
@@ -1044,6 +1094,7 @@ export class MatchEngine {
     let cur = att;
     let passes = 0;
     while (passes < 2) {
+      if (g !== this.gid || this.over) return 'proceed';
       const o = cur === att ? def : att;
       const y = firstOfType(this.hands[cur], 'yel');
       const r = firstOfType(this.hands[cur], 'red');
@@ -1088,6 +1139,7 @@ export class MatchEngine {
         act = 'n';
       }
 
+      if (g !== this.gid || this.over) return 'proceed';
       if (act === 'y' && !y) act = 'n';
       if (act === 'r' && !r) act = 'n';
 
@@ -1180,6 +1232,7 @@ export class MatchEngine {
               timerMs: CHALLENGE_TIMER_MS,
               timerKey: pickKey,
             });
+            if (g !== this.gid || this.over) return;
             sel[p] = picked;
             const other = p === att ? def : att;
             if (this.matchPlayers[other].human && this.host.isConnected(other) && sel[other] === undefined) {
@@ -1203,6 +1256,7 @@ export class MatchEngine {
   /** Compare picks. Returns the winner, or null when it's a tie or both sides forfeited. */
   private async challengeCompare(ctx: ChallengeCtx, sel: Record<string, Selection>): Promise<string | null> {
     const { att, def, both, humans: humanParticipants, g, role } = ctx;
+    if (g !== this.gid || this.over) return null;
     const sayParticipants = (fn: SayFn) => this.challengeSay(ctx, fn);
     let winner: string | null = null;
     if (!sel[att] && !sel[def]) {
@@ -1281,6 +1335,7 @@ export class MatchEngine {
     let winner: string | null = null;
     let tieRounds = 0;
     while (!winner) {
+      if (g !== this.gid || this.over) return att;
       const a = this.piles.tieDraw(this.teamOf(att));
       const b = this.piles.tieDraw(this.teamOf(def));
       if (humanParticipants.length) {
@@ -1313,6 +1368,7 @@ export class MatchEngine {
 
   private async challengeAward(ctx: ChallengeCtx, winner: string) {
     const { att, def, both, humans: humanParticipants, g } = ctx;
+    if (g !== this.gid || this.over) return;
     const sayParticipants = (fn: SayFn) => this.challengeSay(ctx, fn);
     const loser = winner === att ? def : att;
     if (!this.mods.soccer) this.trophies[winner] = Math.min(3, this.trophies[winner] + 1);
@@ -1337,6 +1393,7 @@ export class MatchEngine {
     }
     this.emit();
     await this.sleep(humanParticipants.length ? 1450 : 760, g);
+    if (g !== this.gid || this.over) return;
     this.drawUp(att);
     this.drawUp(def);
   }
@@ -1369,7 +1426,7 @@ export class MatchEngine {
         this.pace === 'Live' ? { subDelayMs: LIVE_HINT_DELAY_MS, subKey: moveKey } : undefined
       );
       to = await this.pickTilePrompt(w, legal, range);
-      if (!to || this.kickLeft > 0 || this.busy[w] || this.over) return;
+      if (g !== this.gid || !to || this.kickLeft > 0 || this.busy[w] || this.over) return;
     } else {
       to = botChooseMove(
         w,
@@ -1402,6 +1459,7 @@ export class MatchEngine {
     const goal = boardTiles(this.mods.bigboard)[to]?.goal;
     if (goal && goal === (this.matchPlayers[w].team === 'B' ? 1 : 2)) {
       await this.sleep(340, g);
+      if (g !== this.gid || this.over || this.kickLeft > 0) return;
       if (this.mods.soccer) this.goalScored(w, g);
       else this.winGame(w);
       return;
@@ -1427,9 +1485,9 @@ export class MatchEngine {
             await this.sleep(60, g);
           }
         } finally {
-          this.busy[w] = false;
+          if (g === this.gid) this.busy[w] = false;
         }
-        if (this.over || this.kickLeft > 0 || !this.host.isConnected(defender) || this.busy[defender] || this.pos[defender] !== to) return;
+        if (g !== this.gid || this.over || this.kickLeft > 0 || !this.host.isConnected(defender) || this.busy[defender] || this.pos[defender] !== to) return;
       }
       await this.runChallenge(w, defender, g);
       return;
@@ -1459,7 +1517,7 @@ export class MatchEngine {
               ? 'You drew a card · tap one to discard'
               : `Greed: you drew ${drawn} · tap a card to discard (${i + 1} of ${drawn})`;
           const picked = await this.pickDiscardPrompt(w, sub);
-          if (!picked || this.busy[w] || this.over) break;
+          if (g !== this.gid || !picked || this.busy[w] || this.over) break;
           this.useCard(w, picked, true);
         }
       } else {
@@ -1471,7 +1529,7 @@ export class MatchEngine {
         await this.sleep(420, g);
       }
     } finally {
-      this.drawing[w] = false;
+      if (g === this.gid) this.drawing[w] = false;
     }
   }
 
@@ -1490,16 +1548,16 @@ export class MatchEngine {
     if (rc && Math.random() < pr && twoMoves.length) {
       this.useCard(w, rc);
       for (const id of this.humanIds()) {
-        this.host.chipFlash(id, { playerId: w, color: '', label: 'RUN CARD', durationMs: 1200 });
+        this.host.chipFlash(id, { playerId: w, color: '#5ec164', label: 'RUN CARD', durationMs: 1200 });
       }
       await this.moveFlow(w, 2, true, g);
       return;
     }
 
     const out = await this.spinCoin(w, g);
-    if (this.busy[w] || this.over) return;
+    if (g !== this.gid || this.busy[w] || this.over) return;
     await this.sleep(210, g);
-    if (this.busy[w] || this.over) return;
+    if (g !== this.gid || this.busy[w] || this.over) return;
     if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
     else await this.cardFlow(w, g);
   }
@@ -1579,17 +1637,21 @@ export class MatchEngine {
           }
           return;
         }
+        if (g !== this.gid || this.over) return;
         if (action !== 'lock') break;
       }
 
       await this.waitKickoff(g);
+      if (g !== this.gid || this.over) return;
       if (action.startsWith('pass:')) return this.pass(w, action.slice(5));
       if (action === 'r' && this.takeRunCard(w)) {
         await this.moveFlow(w, 2, true, g);
         return;
       }
       const out = await this.spinCoin(w, g, action);
+      if (g !== this.gid || this.over) return;
       await this.sleep(260, g);
+      if (g !== this.gid || this.over) return;
       if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
       return;
@@ -1732,18 +1794,18 @@ export class MatchEngine {
     this.idleByPlayer[w] = true;
     const a = await this.askDockPrompt(w, this.equalizerHint(w), undefined, '', opts);
     this.idleByPlayer[w] = false;
-    if (a === 'offline' || this.kickLeft > 0) return;
+    if (g !== this.gid || this.over || a === 'offline' || this.kickLeft > 0) return;
     this.inAction[w] = true;
     try {
       await this.humanAct(w, g, a);
     } finally {
-      this.inAction[w] = false;
+      if (g === this.gid) this.inAction[w] = false;
     }
   }
 
   /** What a human does after pressing a button on the idle prompt. True if they completed a normal turn. */
   private async humanAct(w: string, g: number, a: string): Promise<boolean> {
-    if (a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return false;
+    if (g !== this.gid || a === 'lock' || this.busy[w] || !this.matchPlayers[w].human) return false;
     if (a.startsWith('pass:')) {
       this.pass(w, a.slice(5));
       return true;
@@ -1752,13 +1814,13 @@ export class MatchEngine {
       if (this.takeRunCard(w)) await this.moveFlow(w, 2, true, g);
     } else {
       const out = await this.spinCoin(w, g, a);
-      if (this.busy[w] || this.over) return false;
+      if (g !== this.gid || this.busy[w] || this.over) return false;
       await this.sleep(200, g);
-      if (this.busy[w] || this.over) return false;
+      if (g !== this.gid || this.busy[w] || this.over) return false;
       if (out === 'RUN') await this.moveFlow(w, this.coinRunRange(), false, g);
       else await this.cardFlow(w, g);
     }
-    if (!this.busy[w] && !this.over) this.drawUp(w);
+    if (g === this.gid && !this.busy[w] && !this.over) this.drawUp(w);
     return true;
   }
 
@@ -1785,9 +1847,9 @@ export class MatchEngine {
     this.inAction[w] = true;
     try {
       await this.botAct(w, g);
-      if (!this.busy[w] && !this.over) this.drawUp(w);
+      if (g === this.gid && !this.busy[w] && !this.over) this.drawUp(w);
     } finally {
-      this.inAction[w] = false;
+      if (g === this.gid) this.inAction[w] = false;
     }
   }
 
@@ -1821,6 +1883,7 @@ export class MatchEngine {
     this.eqNext = {};
     this.finalDock = {};
     this.inAction = {};
+    this.deckEpoch = 0;
 
     const teamB = cfg.players.filter((s) => s.team === 'B');
     const teamT = cfg.players.filter((s) => s.team === 'T');
@@ -1869,18 +1932,7 @@ export class MatchEngine {
       this.trophies[s.id] = 0;
     }
 
-    const split = teamB.length > 1 || teamT.length > 1;
-    this.piles = new Piles(split, shuffle(mkDeck()), () => {
-      for (const id of this.humanIds()) this.host.toast(id, 'Halftime · discards reshuffled');
-    });
-
-    for (const id of this.order) {
-      while (this.hands[id].length < 5) {
-        const c = this.drawCard(id);
-        if (!c) break;
-        this.hands[id].push(c);
-      }
-    }
+    this.dealFreshHands();
 
     this.turnPlayerId = this.order[0];
     this.emit();

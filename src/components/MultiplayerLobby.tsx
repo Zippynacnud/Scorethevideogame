@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Check, Copy, Moon, Pencil, Plus, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 import { activeModNames, type Modifiers } from '../game/modifiers';
@@ -73,6 +73,26 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   const [editing, setEditing] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [name, setName] = useState(getInitialName);
+  const [removingIds, setRemovingIds] = useState<string[]>([]);
+  const removeTimers = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const timers = removeTimers.current;
+    return () => {
+      Object.values(timers).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  const handleRemoveCpu = (cpuId: string) => {
+    if (removingIds.includes(cpuId)) return;
+    setRemovingIds((prev) => [...prev, cpuId]);
+    removeTimers.current[cpuId] = window.setTimeout(() => {
+      delete removeTimers.current[cpuId];
+      onRemoveCpu(cpuId);
+      setRemovingIds((prev) => prev.filter((id) => id !== cpuId));
+    }, 185);
+  };
+
   const commitName = () => {
     savePlayerName(name.trim());
     onSetName(name.trim());
@@ -126,23 +146,25 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         <div className="flex flex-col gap-1.5">
           {members.length === 0 ? (
             <div
-              className="rounded-xl px-3 py-2 text-xs font-bold"
+              className="lobby-member rounded-xl px-3 py-2 text-xs font-bold"
               style={{ background: 'var(--bg)', color: 'var(--ink2)', border: '1px dashed var(--line)' }}
             >
               No players yet
             </div>
           ) : (
-            members.map((p) => (
+            members.map((p) => {
+              const removing = removingIds.includes(p.id);
+              return (
               <React.Fragment key={p.id}>
               <div
-                className="rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                className={`lobby-member${removing ? ' removing' : ''} rounded-xl px-3 py-2 flex items-center justify-between gap-2`}
                 style={{ background: 'var(--bg)', border: '1px solid var(--line)' }}
               >
                 <button
                   type="button"
                   className="flex flex-1 items-center gap-2 min-w-0 text-left"
                   aria-label={p.id === myId ? 'Edit your name and color' : undefined}
-                  disabled={p.id !== myId && (p.human || !isHost)}
+                  disabled={removing || (p.id !== myId && (p.human || !isHost))}
                   onClick={() => {
                     if (p.id === myId) {
                       if (editing) commitName();
@@ -182,14 +204,15 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                     aria-label="Remove CPU"
                     className="p-1 rounded-full"
                     style={{ color: 'var(--ink2)' }}
-                    onClick={() => onRemoveCpu(p.id)}
+                    disabled={removing}
+                    onClick={() => handleRemoveCpu(p.id)}
                   >
                     <X size={15} />
                   </button>
                 )}
               </div>
               {p.id === myId && editing && (
-                <div className="flex flex-col gap-2">
+                <div className="lobby-member flex flex-col gap-2">
                   <input
                     type="text"
                     maxLength={14}
@@ -208,7 +231,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 </div>
               )}
               </React.Fragment>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -276,28 +300,32 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         </div>
 
         <div
-          className="lobby-config mb-auto rounded-2xl p-3 flex flex-col gap-2"
+          className="lobby-config mb-auto rounded-2xl p-3 flex flex-col"
           style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
         >
           <button
             type="button"
             className="settings-row"
             aria-expanded={configOpen}
-            onClick={() => setConfigOpen(!configOpen)}
+            onClick={() => setConfigOpen((open) => !open)}
           >
-            <span>Match settings</span>
+            <span className="settings-row-title">
+              <span>Match settings</span>
+              <span className={`drawer-caret${configOpen ? ' open' : ''}`} aria-hidden="true" />
+            </span>
             <span>
               {lobby.pace} · {modCount ? `${modCount} modifier${modCount > 1 ? 's' : ''}` : 'No modifiers'}
             </span>
           </button>
-          {configOpen && (
-            <>
+          <div className={`lobby-settings-drawer${configOpen ? ' open' : ''}`} aria-hidden={!configOpen}>
+            <div className="lobby-settings-inner">
               <div className="seg">
                 {(['Live', 'Turns'] as const).map((v) => (
                   <button
                     key={v}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!configOpen || !isHost}
+                    tabIndex={configOpen ? 0 : -1}
                     className={lobby.pace === v ? 'on' : ''}
                     onClick={() => onSetConfig({ pace: v })}
                   >
@@ -310,7 +338,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   <button
                     key={String(v)}
                     type="button"
-                    disabled={!isHost}
+                    disabled={!configOpen || !isHost}
+                    tabIndex={configOpen ? 0 : -1}
                     className={lobby.mods.soccer === v ? 'on' : ''}
                     onClick={() => onSetConfig({ mods: { ...lobby.mods, soccer: v } })}
                   >
@@ -319,12 +348,17 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 ))}
               </div>
               <div className="seg">
-                <button type="button" onClick={() => setModsOpen(true)}>
+                <button
+                  type="button"
+                  disabled={!configOpen}
+                  tabIndex={configOpen ? 0 : -1}
+                  onClick={() => setModsOpen(true)}
+                >
                   {isHost ? 'Edit modifiers' : 'View modifiers'}
                 </button>
               </div>
-            </>
-          )}
+            </div>
+          </div>
 
           {errorMsg && (
             <p className="m-0 text-xs font-extrabold" style={{ color: 'var(--red)' }}>
