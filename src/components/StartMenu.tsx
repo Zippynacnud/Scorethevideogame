@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Moon, RotateCcw, Sun, Vibrate, VibrateOff, Volume2, VolumeX, X } from 'lucide-react';
 import { LOGO_SRC } from '../game/assets';
 import type { ThemeMode } from '../game/types';
@@ -16,6 +16,7 @@ interface StartMenuProps {
   onToggleSound: () => void;
   onToggleHaptic: () => void;
   onPlaySolo: () => void;
+  onTutorial: () => void;
   onHowToPlay: () => void;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (code: string, name: string) => void;
@@ -35,6 +36,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   onToggleSound,
   onToggleHaptic,
   onPlaySolo,
+  onTutorial,
   onHowToPlay,
   onCreateRoom,
   onJoinRoom,
@@ -44,12 +46,67 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   const [friends, setFriends] = useState(Boolean(initialRoomCode));
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const friendsRef = useRef<HTMLDivElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  const playSoloBtnRef = useRef<HTMLButtonElement | null>(null);
+  const swallowClickRef = useRef(false);
+  const cleanupSwallowRef = useRef<(() => void) | null>(null);
+  const [scoreSlide, setScoreSlide] = useState(64);
   const effectiveName = () => getInitialName().trim() || 'Player';
+
+  useEffect(() => {
+    return () => {
+      cleanupSwallowRef.current?.();
+      cleanupSwallowRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const updateSlide = () => {
+      const btn = playSoloBtnRef.current;
+      const actions = actionsRef.current;
+      if (!btn || !actions) return;
+      const gap = parseFloat(window.getComputedStyle(actions).rowGap || '10') || 10;
+      setScoreSlide(btn.offsetHeight + gap);
+    };
+    updateSlide();
+    window.addEventListener('resize', updateSlide);
+    return () => window.removeEventListener('resize', updateSlide);
+  }, []);
 
   useEffect(() => {
     if (!friends) return;
     const onPointerDown = (e: PointerEvent) => {
       if (friendsRef.current && !friendsRef.current.contains(e.target as Node)) {
+        // Swallow the synthetic click fired on pointerup so closing the drawer
+        // never clicks through to a button that fades back in at the same spot.
+        cleanupSwallowRef.current?.();
+        swallowClickRef.current = true;
+        let timerId: number | null = null;
+        const remove = () => {
+          if (timerId !== null) {
+            window.clearTimeout(timerId);
+            timerId = null;
+          }
+          document.removeEventListener('click', onCaptureClick, true);
+          document.removeEventListener('pointerup', onPointerEnd, true);
+          document.removeEventListener('pointercancel', onPointerEnd, true);
+          swallowClickRef.current = false;
+          if (cleanupSwallowRef.current === remove) {
+            cleanupSwallowRef.current = null;
+          }
+        };
+        const onCaptureClick = (ev: MouseEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          remove();
+        };
+        const onPointerEnd = () => {
+          timerId = window.setTimeout(remove, 80);
+        };
+        cleanupSwallowRef.current = remove;
+        document.addEventListener('click', onCaptureClick, true);
+        document.addEventListener('pointerup', onPointerEnd, true);
+        document.addEventListener('pointercancel', onPointerEnd, true);
         setFriends(false);
       }
     };
@@ -99,9 +156,13 @@ export const StartMenu: React.FC<StartMenuProps> = ({
 
       <main className="menu-main flex-1 flex flex-col gap-3 min-h-0 overflow-auto py-2">
         <div
-          className="menu-card mt-auto rounded-2xl p-4 flex flex-col gap-3"
-          style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
+          className={`menu-card-slot mt-auto${friends ? ' friends-open' : ''}`}
+          style={{ '--score-slide': `${scoreSlide}px` } as React.CSSProperties}
         >
+          <div
+            className="menu-card rounded-2xl p-4 flex flex-col gap-3"
+            style={{ background: 'var(--panel)', border: '2px solid var(--line)' }}
+          >
           <div className="menu-card-intro flex flex-col items-center text-center gap-3 w-full">
             <div className="flex flex-col items-center justify-center gap-1 w-full">
               <h1
@@ -148,16 +209,23 @@ export const StartMenu: React.FC<StartMenuProps> = ({
               </div>
             )}
 
+            </div>
           </div>
         </div>
 
-        <div className="menu-actions mb-auto flex flex-col gap-2.5">
+        <div ref={actionsRef} className="menu-actions mb-auto flex flex-col gap-2.5">
           <button
+            ref={playSoloBtnRef}
             type="button"
             className={`flip w-full menu-play-btn menu-fade-btn menu-fade-up${friends ? ' menu-btn-dimmed' : ''}`}
             style={{ minHeight: 54, fontSize: 20 }}
             disabled={friends}
-            onClick={onPlaySolo}
+            aria-hidden={friends}
+            tabIndex={friends ? -1 : 0}
+            onClick={() => {
+              if (friends || swallowClickRef.current) return;
+              onPlaySolo();
+            }}
           >
             Play solo
           </button>
@@ -220,15 +288,36 @@ export const StartMenu: React.FC<StartMenuProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            className={`flip alt w-full menu-guide-btn menu-fade-btn menu-fade-down${friends ? ' menu-btn-dimmed' : ''}`}
-            style={{ minHeight: 46, fontSize: 17 }}
-            disabled={friends}
-            onClick={onHowToPlay}
-          >
-            How to Play
-          </button>
+          <div className="menu-secondary-row flex gap-2.5 w-full">
+            <button
+              type="button"
+              className={`flip alt flex-1 menu-guide-btn menu-fade-btn menu-fade-down${friends ? ' menu-btn-dimmed' : ''}`}
+              style={{ minHeight: 46, fontSize: 16 }}
+              disabled={friends}
+              aria-hidden={friends}
+              tabIndex={friends ? -1 : 0}
+              onClick={() => {
+                if (friends || swallowClickRef.current) return;
+                onTutorial();
+              }}
+            >
+              Tutorial
+            </button>
+            <button
+              type="button"
+              className={`flip alt flex-1 menu-guide-btn menu-fade-btn menu-fade-down${friends ? ' menu-btn-dimmed' : ''}`}
+              style={{ minHeight: 46, fontSize: 16 }}
+              disabled={friends}
+              aria-hidden={friends}
+              tabIndex={friends ? -1 : 0}
+              onClick={() => {
+                if (friends || swallowClickRef.current) return;
+                onHowToPlay();
+              }}
+            >
+              How to Play
+            </button>
+          </div>
         </div>
       </main>
 

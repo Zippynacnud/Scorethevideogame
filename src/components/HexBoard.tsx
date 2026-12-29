@@ -189,6 +189,7 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
               return (
                 <React.Fragment key={g.key}>
                   <polygon
+                    data-tile-key={g.key}
                     points={g.points}
                     className={cls}
                     fill={g.color}
@@ -305,9 +306,15 @@ const HexBoardImpl: React.FC<HexBoardProps> = ({
             })
             .join(' ');
           return (
-            <g key={id} role="button" aria-label={`Pass to ${players[id]?.f}`} style={{ cursor: 'pointer' }} onClick={() => onPass?.(id)}>
+            <g
+              key={id}
+              role="button"
+              aria-label={`Pass to ${players[id]?.f}`}
+              style={{ cursor: 'pointer' }}
+              onClick={() => onPass?.(id)}
+            >
               <path d={d} fill="none" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeDasharray="2 14" pointerEvents="none" />
-              <circle cx={to[0] + 3} cy={to[1] + 2} r="30" fill="transparent" stroke="#fff" strokeWidth="4" />
+              <circle data-pass-id={id} cx={to[0] + 3} cy={to[1] + 2} r="30" fill="transparent" stroke="#fff" strokeWidth="4" />
             </g>
           );
         })}

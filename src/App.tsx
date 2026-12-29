@@ -22,10 +22,12 @@ const loadGameScreen = () => import('./components/GameScreen');
 const loadLobby = () => import('./components/MultiplayerLobby');
 const loadHowTo = () => import('./components/HowToPlayModal');
 const loadSettings = () => import('./components/SettingsModal');
+const loadTutorial = () => import('./components/TutorialScreen');
 const GameScreen = lazy(() => loadGameScreen().then((m) => ({ default: m.GameScreen })));
 const MultiplayerLobby = lazy(() => loadLobby().then((m) => ({ default: m.MultiplayerLobby })));
 const HowToPlayModal = lazy(() => loadHowTo().then((m) => ({ default: m.HowToPlayModal })));
 const SettingsModal = lazy(() => loadSettings().then((m) => ({ default: m.SettingsModal })));
+const TutorialScreen = lazy(() => loadTutorial().then((m) => ({ default: m.TutorialScreen })));
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('menu');
@@ -121,6 +123,7 @@ export default function App() {
       void loadHowTo();
       void loadSettings();
       void loadLobby();
+      void loadTutorial();
     };
     const w = window as Partial<Pick<Window, 'requestIdleCallback' | 'cancelIdleCallback'>>;
     if (typeof w.requestIdleCallback === 'function') {
@@ -136,6 +139,7 @@ export default function App() {
   const inRoom = screen === 'mpLobby' || screen === 'mpPlaying';
   const askLeave = () => setConfirmLeave(true);
   useBackLayer(screen === 'menu' && setupOpen, () => setSetupOpen(false));
+  useBackLayer(screen === 'tutorial', () => setScreen('menu'));
   useBackLayer(screen === 'playing' || inRoom, askLeave);
   useBackLayer(settingsOpen, () => setSettingsOpen(false));
   useBackLayer(guideOpen, () => setGuideOpen(false));
@@ -208,6 +212,7 @@ export default function App() {
               onToggleSound={toggleSound}
               onToggleHaptic={toggleHaptic}
               onPlaySolo={() => setSetupOpen(true)}
+              onTutorial={() => setScreen('tutorial')}
               onHowToPlay={() => setGuideOpen(true)}
               onCreateRoom={(name) => {
                 fx.ac();
@@ -285,6 +290,18 @@ export default function App() {
             onToggleSound={toggleSound}
             onToggleHaptic={toggleHaptic}
             onLeaveRoom={handleReturnToMenu}
+          />
+        ) : screen === 'tutorial' ? (
+          <TutorialScreen
+            theme={theme}
+            soundOn={soundOn}
+            onToggleTheme={toggleTheme}
+            onToggleSound={toggleSound}
+            onPlaySolo={() => {
+              setSetupOpen(true);
+              setScreen('menu');
+            }}
+            onExit={() => setScreen('menu')}
           />
         ) : null}
 

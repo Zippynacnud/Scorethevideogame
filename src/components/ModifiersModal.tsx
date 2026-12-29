@@ -67,7 +67,6 @@ const BLANK_LENS: Record<BlankKey, number> = {
 
 /** Description text split into plain text and tappable blanks. */
 function describe(
-  key: ModKey,
   desc: string,
   m: Modifiers,
   onBlank: ((k: BlankKey) => void) | null
@@ -158,7 +157,7 @@ export const ModifiersModal: React.FC<ModifiersModalProps> = ({ mods, onChange, 
               >
                 <Icon size={28} aria-hidden />
                 <span className="mn">{d.name}</span>
-                <span className="md">{describe(d.key, d.desc, mods, inactive ? null : cycleBlank)}</span>
+                <span className="md">{describe(d.desc, mods, inactive ? null : cycleBlank)}</span>
                 <span className="mt">{badge(d.key, mods, soon, turnsOnly)}</span>
               </div>
             );

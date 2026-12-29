@@ -117,6 +117,7 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
     return (
       <button
         key={b.value}
+        data-dock-btn={b.value}
         type="button"
         className={`flip${b.alt ? ' alt' : ''}${isFlipCoin ? ' flip-coin' : ''}${b.value === 'run' || b.value === 'card' ? ` pick-${b.value}` : ''}`}
         disabled={b.disabled}

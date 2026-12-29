@@ -1,7 +1,7 @@
 import { DEFAULT_PLAYER_COLOR, isValidPlayerColor } from '../game/colors';
 import type { ThemeMode } from '../game/types';
 
-export type Screen = 'menu' | 'playing' | 'mpLobby' | 'mpPlaying';
+export type Screen = 'menu' | 'playing' | 'mpLobby' | 'mpPlaying' | 'tutorial';
 
 export const REDUCED_MOTION =
   typeof window !== 'undefined' &&

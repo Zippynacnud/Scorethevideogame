@@ -1773,7 +1773,7 @@ var MatchEngine = class {
     if (rc && Math.random() < pr && twoMoves.length) {
       this.useCard(w, rc);
       for (const id of this.humanIds()) {
-        this.host.chipFlash(id, { playerId: w, color: "", label: "RUN CARD", durationMs: 1200 });
+        this.host.chipFlash(id, { playerId: w, color: "#5ec164", label: "RUN CARD", durationMs: 1200 });
       }
       await this.moveFlow(w, 2, true, g);
       return;
