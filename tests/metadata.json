@@ -1,0 +1,8 @@
+{
+  "name": "Score",
+  "description": "Hex-board tactical card game: flip to run or draw, win Challenges, collect 3 trophies, and reach the goal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
