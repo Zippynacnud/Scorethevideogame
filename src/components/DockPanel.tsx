@@ -114,12 +114,20 @@ const DockPanelImpl: React.FC<DockPanelProps> = ({ view, rollMs, paused = false 
 
   const renderDockButton = (b: NonNullable<Extract<DockView, { kind: 'message' }>['buttons']>[number]) => {
     const isFlipCoin = !b.alt && b.value === 'f';
+    const pickClass =
+      b.value === 'run' || b.value === 'card'
+        ? ` pick-${b.value}`
+        : b.value === 'y'
+          ? ' pick-yel'
+          : b.value === 'r'
+            ? ' pick-red'
+            : '';
     return (
       <button
         key={b.value}
         data-dock-btn={b.value}
         type="button"
-        className={`flip${b.alt ? ' alt' : ''}${isFlipCoin ? ' flip-coin' : ''}${b.value === 'run' || b.value === 'card' ? ` pick-${b.value}` : ''}`}
+        className={`flip${b.alt ? ' alt' : ''}${isFlipCoin ? ' flip-coin' : ''}${pickClass}`}
         disabled={b.disabled}
         onClick={() => view.kind === 'message' && view.onPick?.(b.value)}
       >

@@ -566,7 +566,7 @@ export const TutorialScreen: React.FC<TutorialScreenProps> = ({
   return (
     <div ref={shellRef} className="app-shell tut-shell">
       <header className="tut-header">
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 justify-self-start">
           <button
             type="button"
             className="pill"
@@ -626,7 +626,7 @@ export const TutorialScreen: React.FC<TutorialScreenProps> = ({
           {activeScene.section && <span className="tut-section-label">{activeScene.section}</span>}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
           <button
             type="button"
             className="pill"

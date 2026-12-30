@@ -696,6 +696,26 @@ button {
   box-shadow: 0 4px 0 #a81f1f;
 }
 
+.flip.pick-yel {
+  background: var(--yellow);
+  color: #3a310c !important;
+  box-shadow: 0 4px 0 #c9a113;
+}
+
+.flip.pick-yel:active:not(:disabled) {
+  box-shadow: 0 1px 0 #c9a113;
+}
+
+.flip.pick-red {
+  background: #d92020;
+  color: #fff !important;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85), 0 4px 0 #8e1414;
+}
+
+.flip.pick-red:active:not(:disabled) {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85), 0 1px 0 #8e1414;
+}
+
 .flip.alt {
   background: #fff;
   color: #555 !important;
@@ -2358,9 +2378,9 @@ button {
 .tut-header {
   flex: 0 0 auto;
   height: 50px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 
@@ -2406,7 +2426,7 @@ button {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .tut-board-col {
@@ -2507,13 +2527,13 @@ button {
 }
 
 .tut-tip-bar {
-  height: 58px;
-  min-height: 58px;
+  height: 62px;
+  min-height: 62px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
   border-radius: 14px;
   background: var(--panel);
   border: 2px solid var(--line);
@@ -2521,9 +2541,9 @@ button {
 
 .tut-tip-text {
   margin: 0;
-  font-size: 12.5px;
+  font-size: clamp(14.5px, 3.9vw, 16.5px);
   font-weight: 800;
-  line-height: 1.25;
+  line-height: 1.18;
   color: var(--ink);
   text-align: left;
   flex: 1 1 auto;
@@ -2557,7 +2577,7 @@ button {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .tut-dock-box .dock {
@@ -2753,6 +2773,19 @@ button {
     max-width: 440px;
     justify-content: center;
     gap: 10px;
+  }
+
+  .tut-tip-bar {
+    height: 86px;
+    min-height: 86px;
+    padding: 8px 14px;
+    gap: 12px;
+  }
+
+  .tut-tip-text {
+    font-size: clamp(15px, min(2.1vw, 3.6dvh), 18.5px);
+    line-height: 1.24;
+    -webkit-line-clamp: 4;
   }
 
   .tut-dock-box .dock {
